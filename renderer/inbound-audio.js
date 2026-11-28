@@ -5,6 +5,11 @@
 window.InboundAudio = (function () {
   let ctx = null, micNode = null, spkNode = null, micStream = null, micSource = null, started = false;
   let pcmTap = null; // optional tap on the caller PCM for live captions
+  let ncOn = false, ncLevel = 0.5; // active noise-cancellation (mic gate) state
+
+  function pushNoiseCancel() {
+    if (micNode) { try { micNode.port.postMessage({ ncOn, ncLevel }); } catch (_) {} }
+  }
 
   if (window.portal && window.portal.onInboundAudio) {
     window.portal.onInboundAudio((buf) => {
@@ -44,6 +49,7 @@ window.InboundAudio = (function () {
         try { window.portal.inboundMic(new Uint8Array(f.buffer, f.byteOffset, f.byteLength)); } catch (_) {}
       };
       micSource.connect(micNode);
+      pushNoiseCancel(); // apply the current noise-cancellation setting to the new mic node
       started = true;
       return true;
     } catch (e) { stop(); return false; }
@@ -59,5 +65,14 @@ window.InboundAudio = (function () {
     ctx = null; micNode = null; spkNode = null; micStream = null; micSource = null;
   }
 
-  return { start, stop, isStarted: () => started, setPcmTap: (fn) => { pcmTap = fn || null; } };
+  return {
+    start, stop, isStarted: () => started, setPcmTap: (fn) => { pcmTap = fn || null; },
+    // Active noise cancellation (mic gate). on = enabled; level 0..1 = strength.
+    setNoiseCancel: (on, level) => {
+      ncOn = !!on;
+      if (typeof level === 'number') ncLevel = Math.max(0, Math.min(1, level));
+      pushNoiseCancel();
+    },
+    getNoiseCancel: () => ({ on: ncOn, level: ncLevel }),
+  };
 })();

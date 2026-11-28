@@ -130,6 +130,24 @@
     setPillOnCall(false);
     log('phone turned OFF');
   }
+  // Active noise cancellation (mic gate) — per-phone, persisted across restarts.
+  const NC_MAP = { off: [false, 0], low: [true, 0.25], med: [true, 0.5], high: [true, 0.75], max: [true, 1] };
+  function applyNoiseCancel(key) {
+    const m = NC_MAP[key] || NC_MAP.off;
+    try { window.InboundAudio && window.InboundAudio.setNoiseCancel(m[0], m[1]); } catch (_) {}
+  }
+  (function initNoiseCancel() {
+    const sel = $('inb-nc-level'); if (!sel) return;
+    let v = 'off'; try { v = localStorage.getItem('inb-nc') || 'off'; } catch (_) {}
+    if (!NC_MAP[v]) v = 'off';
+    sel.value = v; applyNoiseCancel(v);
+    sel.addEventListener('change', () => {
+      const k = sel.value;
+      try { localStorage.setItem('inb-nc', k); } catch (_) {}
+      applyNoiseCancel(k);
+    });
+  })();
+
   $('inb-on-btn').addEventListener('click', powerOn);
   $('inb-power').addEventListener('click', () => { powered ? powerOff() : powerOn(); });
   // Turn the phone off when the agent logs out / the portal exits.
