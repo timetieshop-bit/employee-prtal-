@@ -56,7 +56,7 @@
   <!-- CONSENT VIEW -->
   <section id="consent-view" class="login" hidden>
     <div class="card consent-card">
-      <h1>Welcome</h1>
+      <h1>Monitoring notice</h1>
       <p id="consent-body" class="consent-body"></p>
       <div class="consent-actions">
         <button id="consent-decline" type="button" class="secondary-btn">Decline &amp; exit</button>
@@ -69,7 +69,7 @@
   <section id="portal-view" class="portal" hidden>
     <header class="topbar">
       <div class="brand"><span class="brand-logo" aria-hidden="true">E</span><b id="who-name" class="brand-name">—</b><span id="app-version-top" class="app-version-top" hidden></span></div>
-      <!-- <span id="cam-indicator" class="cam-indicator" hidden><span class="cam-pulse"></span>Camera on</span> -->
+      <span id="cam-indicator" class="cam-indicator" hidden><span class="cam-pulse"></span>Camera on</span>
       <!-- Quick-tool pills — collapse into a "More" menu when space is tight -->
       <div id="topbar-tools" class="topbar-tools">
       <button id="bcc-btn" class="pilltool cc-toggle" hidden title="Live captions on/off" aria-pressed="false" aria-label="Captions">
@@ -637,14 +637,14 @@
       </div>
       <div class="inb-settings-body">
         <div class="inb-set-row">
-          <div class="inb-set-top"><span class="inb-set-label">Noise cancellation</span><span id="inb-nc-val" class="inb-set-val">Off</span></div>
-          <input id="inb-nc-range" class="inb-range" type="range" min="0" max="100" step="1" value="0" title="Higher only lets closer/louder voice through">
-          <div class="inb-range-scale"><span>Off</span><span>Max</span></div>
+          <div class="inb-set-top"><span class="inb-set-label">Voice gate</span><span id="inb-nc-val" class="inb-set-val">Off</span></div>
+          <input id="inb-nc-range" class="inb-range" type="range" min="0" max="100" step="1" value="0" title="Only sound louder than the line is sent">
+          <div class="inb-range-scale"><span>Off · passes everything</span><span>Only loud/close voice</span></div>
         </div>
         <div class="inb-set-row">
           <div class="inb-set-top"><span class="inb-set-label">🎙 Mic level</span></div>
-          <div class="inb-meter"><div id="inb-meter-fill" class="inb-meter-fill"></div></div>
-          <div class="inb-set-hint">Speak to test — the bar follows your mic <em>after</em> noise cancellation.</div>
+          <div class="inb-meter"><div id="inb-meter-fill" class="inb-meter-fill"></div><div id="inb-meter-mark" class="inb-meter-mark"></div></div>
+          <div class="inb-set-hint">Speak and watch the bar. Set the line <em>above</em> background noise but <em>below</em> your own voice — only the part of the bar past the line is sent to the caller.</div>
         </div>
       </div>
     </div>

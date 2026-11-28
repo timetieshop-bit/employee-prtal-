@@ -130,8 +130,8 @@
     setPillOnCall(false);
     log('phone turned OFF');
   }
-  // Active noise cancellation (mic gate) — per-phone, persisted. Stored 0–100
-  // (0 = off). Older builds saved off/low/med/high/max, so migrate those.
+  // Calibrated voice gate — per-phone, persisted. Stored 0–100 = threshold line on
+  // the mic meter (0 = off/passes everything). Older builds saved off/low/med/high/max.
   const NC_WORDS = { off: 0, low: 25, med: 50, high: 75, max: 100 };
   function ncLoad() {
     let v = 0; try { v = localStorage.getItem('inb-nc'); } catch (_) {}
@@ -139,27 +139,30 @@
     if (NC_WORDS[v] !== undefined) return NC_WORDS[v];
     const n = parseInt(v, 10); return isNaN(n) ? 0 : Math.max(0, Math.min(100, n));
   }
-  function ncWord(v) { return v === 0 ? 'Off' : v <= 30 ? 'Low' : v <= 55 ? 'Medium' : v <= 80 ? 'High' : 'Max'; }
-  function applyNC(v) { try { window.InboundAudio && window.InboundAudio.setNoiseCancel(v > 0, v / 100); } catch (_) {} }
+  function ncWord(v) { return v === 0 ? 'Off' : 'Line at ' + v + '%'; }
+  function applyNC(v) { try { window.InboundAudio && window.InboundAudio.setNoiseCancel(v > 0, v); } catch (_) {} }
   (function initNoiseCancel() {
-    const range = $('inb-nc-range'), valEl = $('inb-nc-val'), meter = $('inb-meter-fill');
+    const range = $('inb-nc-range'), valEl = $('inb-nc-val'), meter = $('inb-meter-fill'), mark = $('inb-meter-mark');
     if (!range) return;
+    let cur = ncLoad();
     const paint = (v) => {
       range.style.setProperty('--fill', v + '%');
       if (valEl) valEl.textContent = ncWord(v);
+      if (mark) { mark.style.left = v + '%'; mark.classList.toggle('on', v > 0); }
     };
-    let cur = ncLoad();
     range.value = cur; paint(cur); applyNC(cur);
     range.addEventListener('input', () => {
       cur = parseInt(range.value, 10) || 0;
       paint(cur); applyNC(cur);
       try { localStorage.setItem('inb-nc', String(cur)); } catch (_) {}
     });
-    // Live mic meter
+    // Live mic meter (raw input level). Colour the bar grey while it's below the
+    // line (would be cut) and green/amber above it (passes), so calibration is visual.
     try { window.InboundAudio && window.InboundAudio.setMicLevel((lvl) => {
       if (!meter) return;
-      const pct = Math.max(0, Math.min(100, lvl * 320)); // amplitude → % (voice peaks ~0.1–0.4)
+      const pct = Math.max(0, Math.min(100, lvl * 320)); // amplitude → % (voice peaks high on a close mic)
       meter.style.width = pct + '%';
+      meter.classList.toggle('blocked', cur > 0 && pct < cur);
     }); } catch (_) {}
     // Settings overlay open/close — starts a mic monitor so the meter works even
     // when not on a call; stops it on close (unless a call is live).

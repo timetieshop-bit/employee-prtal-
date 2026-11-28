@@ -5,15 +5,15 @@
 window.InboundAudio = (function () {
   let ctx = null, micNode = null, spkNode = null, micStream = null, micSource = null, started = false;
   let pcmTap = null; // optional tap on the caller PCM for live captions
-  let ncOn = false, ncLevel = 0.5; // active noise-cancellation (mic gate) state
+  let ncOn = false, ncThr = 20; // voice-gate: enabled + threshold in meter-% (0..100)
   let onMicLevel = null;           // UI meter callback
   // Standalone mic monitor so the agent can test the mic + noise cancellation when
   // NOT on a live call (it opens its own mic → gate worklet → meter, no RTP).
   let monCtx = null, monStream = null, monSource = null, monNode = null;
 
   function pushNoiseCancel() {
-    if (micNode) { try { micNode.port.postMessage({ ncOn, ncLevel }); } catch (_) {} }
-    if (monNode) { try { monNode.port.postMessage({ ncOn, ncLevel }); } catch (_) {} }
+    if (micNode) { try { micNode.port.postMessage({ ncOn, ncThr }); } catch (_) {} }
+    if (monNode) { try { monNode.port.postMessage({ ncOn, ncThr }); } catch (_) {} }
   }
   function emitLevel(d) { if (d && d.lvl !== undefined) { if (onMicLevel) { try { onMicLevel(d.lvl); } catch (_) {} } return true; } return false; }
 
@@ -92,7 +92,7 @@ window.InboundAudio = (function () {
       });
       monSource = monCtx.createMediaStreamSource(monStream);
       monNode = new AudioWorkletNode(monCtx, 'mic-8k', { numberOfInputs: 1, numberOfOutputs: 0 });
-      monNode.port.postMessage({ ncOn, ncLevel, meter: true });
+      monNode.port.postMessage({ ncOn, ncThr, meter: true });
       monNode.port.onmessage = (e) => { emitLevel(e.data); }; // ignore audio frames, use only levels
       monSource.connect(monNode);
       return true;
@@ -109,13 +109,13 @@ window.InboundAudio = (function () {
 
   return {
     start, stop, isStarted: () => started, setPcmTap: (fn) => { pcmTap = fn || null; },
-    // Active noise cancellation (mic gate). on = enabled; level 0..1 = strength.
-    setNoiseCancel: (on, level) => {
+    // Calibrated voice gate. on = enabled; thr = threshold in meter-% units (0..100).
+    setNoiseCancel: (on, thr) => {
       ncOn = !!on;
-      if (typeof level === 'number') ncLevel = Math.max(0, Math.min(1, level));
+      if (typeof thr === 'number') ncThr = Math.max(0, Math.min(100, thr));
       pushNoiseCancel();
     },
-    getNoiseCancel: () => ({ on: ncOn, level: ncLevel }),
+    getNoiseCancel: () => ({ on: ncOn, thr: ncThr }),
     setMicLevel: (fn) => { onMicLevel = fn || null; },
     startMonitor, stopMonitor, setMeter,
   };

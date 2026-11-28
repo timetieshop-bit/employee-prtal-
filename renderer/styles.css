@@ -1391,9 +1391,12 @@ html, body {
 .inb-range::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 19px; height: 19px; border-radius: 50%; background: #fff; border: 2px solid #137333; box-shadow: 0 1px 4px rgba(0,0,0,.25); cursor: pointer; margin-top: 0; }
 .inb-range::-moz-range-thumb { width: 19px; height: 19px; border-radius: 50%; background: #fff; border: 2px solid #137333; box-shadow: 0 1px 4px rgba(0,0,0,.25); cursor: pointer; }
 .inb-range-scale { display: flex; justify-content: space-between; margin-top: 6px; font-size: 11px; color: var(--muted); }
-/* Live mic level meter */
-.inb-meter { height: 14px; border-radius: 999px; background: #eceef1; overflow: hidden; box-shadow: inset 0 1px 2px rgba(0,0,0,.08); }
+/* Live mic level meter with a calibration threshold line */
+.inb-meter { position: relative; height: 16px; border-radius: 999px; background: #eceef1; overflow: hidden; box-shadow: inset 0 1px 2px rgba(0,0,0,.08); }
 .inb-meter-fill { height: 100%; width: 0%; border-radius: 999px; background: linear-gradient(to right, #34b36a, #8bbf1a 70%, #e0a21a); transition: width .06s linear; }
+.inb-meter-fill.blocked { background: #c3c8cf; } /* below the line → would be cut */
+.inb-meter-mark { position: absolute; top: -3px; bottom: -3px; width: 3px; margin-left: -1.5px; left: 0%; background: #d93025; border-radius: 2px; box-shadow: 0 0 0 1px rgba(255,255,255,.7); display: none; }
+.inb-meter-mark.on { display: block; }
 #inb-pause.on { color: #9a6a00; }
 .inb-qline { text-align: center; color: var(--muted); font-size: 12px; padding: 9px 0 13px; }
 .inb-qline b { color: var(--text); font-size: 13px; }
