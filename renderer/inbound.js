@@ -130,22 +130,53 @@
     setPillOnCall(false);
     log('phone turned OFF');
   }
-  // Active noise cancellation (mic gate) — per-phone, persisted across restarts.
-  const NC_MAP = { off: [false, 0], low: [true, 0.25], med: [true, 0.5], high: [true, 0.75], max: [true, 1] };
-  function applyNoiseCancel(key) {
-    const m = NC_MAP[key] || NC_MAP.off;
-    try { window.InboundAudio && window.InboundAudio.setNoiseCancel(m[0], m[1]); } catch (_) {}
+  // Active noise cancellation (mic gate) — per-phone, persisted. Stored 0–100
+  // (0 = off). Older builds saved off/low/med/high/max, so migrate those.
+  const NC_WORDS = { off: 0, low: 25, med: 50, high: 75, max: 100 };
+  function ncLoad() {
+    let v = 0; try { v = localStorage.getItem('inb-nc'); } catch (_) {}
+    if (v === null || v === undefined) return 0;
+    if (NC_WORDS[v] !== undefined) return NC_WORDS[v];
+    const n = parseInt(v, 10); return isNaN(n) ? 0 : Math.max(0, Math.min(100, n));
   }
+  function ncWord(v) { return v === 0 ? 'Off' : v <= 30 ? 'Low' : v <= 55 ? 'Medium' : v <= 80 ? 'High' : 'Max'; }
+  function applyNC(v) { try { window.InboundAudio && window.InboundAudio.setNoiseCancel(v > 0, v / 100); } catch (_) {} }
   (function initNoiseCancel() {
-    const sel = $('inb-nc-level'); if (!sel) return;
-    let v = 'off'; try { v = localStorage.getItem('inb-nc') || 'off'; } catch (_) {}
-    if (!NC_MAP[v]) v = 'off';
-    sel.value = v; applyNoiseCancel(v);
-    sel.addEventListener('change', () => {
-      const k = sel.value;
-      try { localStorage.setItem('inb-nc', k); } catch (_) {}
-      applyNoiseCancel(k);
+    const range = $('inb-nc-range'), valEl = $('inb-nc-val'), meter = $('inb-meter-fill');
+    if (!range) return;
+    const paint = (v) => {
+      range.style.setProperty('--fill', v + '%');
+      if (valEl) valEl.textContent = ncWord(v);
+    };
+    let cur = ncLoad();
+    range.value = cur; paint(cur); applyNC(cur);
+    range.addEventListener('input', () => {
+      cur = parseInt(range.value, 10) || 0;
+      paint(cur); applyNC(cur);
+      try { localStorage.setItem('inb-nc', String(cur)); } catch (_) {}
     });
+    // Live mic meter
+    try { window.InboundAudio && window.InboundAudio.setMicLevel((lvl) => {
+      if (!meter) return;
+      const pct = Math.max(0, Math.min(100, lvl * 320)); // amplitude → % (voice peaks ~0.1–0.4)
+      meter.style.width = pct + '%';
+    }); } catch (_) {}
+    // Settings overlay open/close — starts a mic monitor so the meter works even
+    // when not on a call; stops it on close (unless a call is live).
+    const panelEl = $('inb-settings'), gear = $('inb-settings-btn'), closeBtn = $('inb-settings-close');
+    function openSettings() {
+      if (!panelEl) return;
+      panelEl.hidden = false;
+      try { window.InboundAudio && window.InboundAudio.startMonitor(); } catch (_) {}
+    }
+    function closeSettings() {
+      if (!panelEl) return;
+      panelEl.hidden = true;
+      try { window.InboundAudio && window.InboundAudio.stopMonitor(); } catch (_) {}
+      if (meter) meter.style.width = '0%';
+    }
+    if (gear) gear.addEventListener('click', () => { panelEl && panelEl.hidden ? openSettings() : closeSettings(); });
+    if (closeBtn) closeBtn.addEventListener('click', closeSettings);
   })();
 
   $('inb-on-btn').addEventListener('click', powerOn);

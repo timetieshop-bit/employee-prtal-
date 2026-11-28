@@ -572,6 +572,7 @@
       <div class="inb-head-actions">
         <button id="inb-power" class="inb-switch" title="Turn phone on/off" aria-label="Phone power"><span class="inb-switch-txt">OFF</span><span class="inb-switch-knob"></span></button>
         <button id="inb-recent-btn" class="inb-ic" title="Recent calls">🕑</button>
+        <button id="inb-settings-btn" class="inb-ic" title="Mic &amp; noise settings">⚙</button>
         <button id="inb-collapse" class="inb-ic" title="Minimize">–</button>
         <button id="inb-close" class="inb-ic" title="Close (your call keeps running)">✕</button>
       </div>
@@ -589,16 +590,6 @@
     <div class="inb-seg" id="inb-seg">
       <button id="inb-active" class="inb-seg-btn">● Active</button>
       <button id="inb-pause" class="inb-seg-btn">Pause</button>
-    </div>
-    <div class="inb-nc" id="inb-nc">
-      <span class="inb-nc-label">🎚 Noise cancel</span>
-      <select id="inb-nc-level" class="inb-nc-sel" title="Suppress background noise on your mic. Higher levels only let closer/louder voice through.">
-        <option value="off">Off</option>
-        <option value="low">Low</option>
-        <option value="med">Medium</option>
-        <option value="high">High</option>
-        <option value="max">Max</option>
-      </select>
     </div>
     <div class="inb-qline" id="inb-qline">
       <div class="inb-qbubble" id="inb-qbubble"><span id="inb-qcount">0</span></div>
@@ -637,6 +628,26 @@
       </div>
     </div>
     <div id="inb-toast" class="inb-toast" hidden></div>
+
+    <!-- Mic & noise settings overlay (works in any state, including during a call) -->
+    <div id="inb-settings" class="inb-settings" hidden>
+      <div class="inb-settings-head">
+        <span class="inb-settings-title">Mic &amp; noise</span>
+        <button id="inb-settings-close" class="inb-ic" title="Back">✕</button>
+      </div>
+      <div class="inb-settings-body">
+        <div class="inb-set-row">
+          <div class="inb-set-top"><span class="inb-set-label">Noise cancellation</span><span id="inb-nc-val" class="inb-set-val">Off</span></div>
+          <input id="inb-nc-range" class="inb-range" type="range" min="0" max="100" step="1" value="0" title="Higher only lets closer/louder voice through">
+          <div class="inb-range-scale"><span>Off</span><span>Max</span></div>
+        </div>
+        <div class="inb-set-row">
+          <div class="inb-set-top"><span class="inb-set-label">🎙 Mic level</span></div>
+          <div class="inb-meter"><div id="inb-meter-fill" class="inb-meter-fill"></div></div>
+          <div class="inb-set-hint">Speak to test — the bar follows your mic <em>after</em> noise cancellation.</div>
+        </div>
+      </div>
+    </div>
   </aside>
 
   <!-- ADMIN: live agent supervision (list of online agents) -->

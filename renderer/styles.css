@@ -1375,16 +1375,31 @@ html, body {
 .inb-seg { display: flex; margin: 13px 14px 0; background: #f1f3f6; border-radius: 11px; padding: 4px; }
 .inb-seg-btn { flex: 1; border: none; background: transparent; padding: 9px 0; border-radius: 8px; font-weight: 650; font-size: 13px; color: var(--muted); cursor: pointer; transition: .12s; }
 .inb-seg-btn.on { background: #fff; color: #137333; box-shadow: 0 1px 3px rgba(0,0,0,.12); }
-.inb-nc { display: flex; align-items: center; justify-content: space-between; margin: 10px 14px 0; background: #f1f3f6; border-radius: 11px; padding: 8px 12px; }
-.inb-nc-label { font-weight: 650; font-size: 13px; color: var(--muted); }
-.inb-nc-sel { border: 1px solid #d8dce3; background: #fff; border-radius: 8px; padding: 6px 8px; font-size: 13px; font-weight: 600; color: #202124; cursor: pointer; }
-.inb-nc-sel:focus { outline: none; border-color: #137333; }
+/* Mic & noise settings overlay */
+.inb-settings { position: absolute; inset: 0; z-index: 20; background: var(--surface, #fff); border-radius: inherit; display: flex; flex-direction: column; }
+.inb-settings-head { display: flex; align-items: center; gap: 9px; padding: 12px 14px; border-bottom: 1px solid var(--border); }
+.inb-settings-title { font-weight: 700; font-size: 14px; color: #202124; }
+.inb-settings-head .inb-ic { margin-left: auto; }
+.inb-settings-body { padding: 16px 16px 18px; display: flex; flex-direction: column; gap: 22px; }
+.inb-set-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 11px; }
+.inb-set-label { font-weight: 650; font-size: 13px; color: #202124; }
+.inb-set-val { font-weight: 700; font-size: 12px; color: #137333; background: #e6f4ea; padding: 2px 9px; border-radius: 999px; }
+.inb-set-hint { margin-top: 9px; font-size: 11.5px; color: var(--muted); line-height: 1.45; }
+/* Range slider — filled track via a JS-set gradient on --fill */
+.inb-range { -webkit-appearance: none; appearance: none; width: 100%; height: 7px; border-radius: 999px;
+  background: linear-gradient(to right, #137333 0%, #34b36a var(--fill, 0%), #e5e7eb var(--fill, 0%), #e5e7eb 100%); cursor: pointer; }
+.inb-range::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 19px; height: 19px; border-radius: 50%; background: #fff; border: 2px solid #137333; box-shadow: 0 1px 4px rgba(0,0,0,.25); cursor: pointer; margin-top: 0; }
+.inb-range::-moz-range-thumb { width: 19px; height: 19px; border-radius: 50%; background: #fff; border: 2px solid #137333; box-shadow: 0 1px 4px rgba(0,0,0,.25); cursor: pointer; }
+.inb-range-scale { display: flex; justify-content: space-between; margin-top: 6px; font-size: 11px; color: var(--muted); }
+/* Live mic level meter */
+.inb-meter { height: 14px; border-radius: 999px; background: #eceef1; overflow: hidden; box-shadow: inset 0 1px 2px rgba(0,0,0,.08); }
+.inb-meter-fill { height: 100%; width: 0%; border-radius: 999px; background: linear-gradient(to right, #34b36a, #8bbf1a 70%, #e0a21a); transition: width .06s linear; }
 #inb-pause.on { color: #9a6a00; }
 .inb-qline { text-align: center; color: var(--muted); font-size: 12px; padding: 9px 0 13px; }
 .inb-qline b { color: var(--text); font-size: 13px; }
 
 /* on-call screen (Design A hides the segmented control + body while on a call) */
-.inb-panel.oncall .inb-seg, .inb-panel.oncall .inb-nc, .inb-panel.oncall .inb-qline, .inb-panel.oncall #inb-body { display: none; }
+.inb-panel.oncall .inb-seg, .inb-panel.oncall .inb-qline, .inb-panel.oncall #inb-body { display: none; }
 .inb-oncall { padding: 18px 16px; text-align: center; }
 .inb-live { font-size: 11px; font-weight: 700; letter-spacing: .3px; color: #137333; display: inline-flex; align-items: center; gap: 6px; }
 .inb-live-dot { width: 8px; height: 8px; border-radius: 50%; background: #1e8e3e; animation: inbpulse 1.2s infinite; }
@@ -1464,7 +1479,7 @@ html, body {
 
 /* ---- Inbound phone: OFF state + power button ---- */
 .inb-panel:not(.off) #inb-off { display: none; }
-.inb-panel.off .inb-seg, .inb-panel.off .inb-nc, .inb-panel.off .inb-qline, .inb-panel.off #inb-body, .inb-panel.off #inb-oncall { display: none; }
+.inb-panel.off .inb-seg, .inb-panel.off .inb-qline, .inb-panel.off #inb-body, .inb-panel.off #inb-oncall { display: none; }
 .inb-off { padding: 26px 18px 24px; text-align: center; }
 .inb-off-ic { width: 52px; height: 52px; margin: 0 auto 12px; border-radius: 50%; background: #f1f3f6; color: #9aa4b2; display: grid; place-items: center; font-size: 24px; }
 .inb-off-t { font-weight: 700; font-size: 15px; color: var(--text); }

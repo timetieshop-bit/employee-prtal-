@@ -22,10 +22,13 @@ class MicProcessor extends AudioWorkletProcessor {
     this.env = 0;          // signal envelope follower
     this.noise = 0.0005;   // background-floor estimate
     this.gain = 1;         // current smoothed gate gain
+    this.meter = false;    // post output level for the UI mic meter
+    this.peak = 0; this.lvlN = 0;
     this.port.onmessage = (e) => {
       const d = e.data || {};
       if (typeof d.ncOn === 'boolean') this.ncOn = d.ncOn;
       if (typeof d.ncLevel === 'number') this.ncLevel = Math.max(0, Math.min(1, d.ncLevel));
+      if (typeof d.meter === 'boolean') { this.meter = d.meter; this.peak = 0; this.lvlN = 0; }
     };
   }
   _gate(x) {
@@ -60,6 +63,11 @@ class MicProcessor extends AudioWorkletProcessor {
         this.outPos -= this.ratio;
         let avg = this.acc / (this.accN || 1);
         if (this.ncOn) avg = this._gate(avg);
+        if (this.meter) {
+          const m = avg < 0 ? -avg : avg;
+          if (m > this.peak) this.peak = m;
+          if (++this.lvlN >= 800) { this.port.postMessage({ lvl: this.peak }); this.peak = 0; this.lvlN = 0; } // ~100ms @8k
+        }
         let v = avg * 32767;
         if (v > 32767) v = 32767; else if (v < -32768) v = -32768;
         this.frame[this.n++] = v | 0;
