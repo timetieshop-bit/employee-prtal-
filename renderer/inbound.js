@@ -167,16 +167,37 @@
     // Settings overlay open/close — starts a mic monitor so the meter works even
     // when not on a call; stops it on close (unless a call is live).
     const panelEl = $('inb-settings'), gear = $('inb-settings-btn'), closeBtn = $('inb-settings-close');
+    // Report playback health to the server every ~10s while a call is live, so a
+    // supervisor can see it on the inbound roster (home/remote agents, no screen).
+    setInterval(() => {
+      try {
+        if (!window.InboundAudio || !window.InboundAudio.isStarted()) return;
+        const d = window.InboundAudio.getDiag();
+        if (d && d.rate && window.portal && window.portal.acdDiag) window.portal.acdDiag(d);
+      } catch (_) {}
+    }, 10000);
+
+    const diagEl = $('inb-audio-diag');
+    let diagTimer = null;
+    function refreshDiag() {
+      if (!diagEl) return;
+      let d = null; try { d = window.InboundAudio && window.InboundAudio.getDiag(); } catch (_) {}
+      if (!d || !d.rate) { diagEl.textContent = 'Start/so a call is active to measure.'; return; }
+      const rateNote = d.rate === 8000 ? 'OK' : '⚠ not 8000 (resampling)';
+      diagEl.innerHTML = 'Sample rate: <b>' + d.rate + ' Hz</b> (' + rateNote + ') · buffer ' + d.ms + 'ms · underruns ' + d.under + ' · skips ' + d.trim;
+    }
     function openSettings() {
       if (!panelEl) return;
       panelEl.hidden = false;
       try { window.InboundAudio && window.InboundAudio.startMonitor(); } catch (_) {}
+      refreshDiag(); if (diagTimer) clearInterval(diagTimer); diagTimer = setInterval(refreshDiag, 1500);
     }
     function closeSettings() {
       if (!panelEl) return;
       panelEl.hidden = true;
       try { window.InboundAudio && window.InboundAudio.stopMonitor(); } catch (_) {}
       if (meter) meter.style.width = '0%';
+      if (diagTimer) { clearInterval(diagTimer); diagTimer = null; }
     }
     if (gear) gear.addEventListener('click', () => { panelEl && panelEl.hidden ? openSettings() : closeSettings(); });
     if (closeBtn) closeBtn.addEventListener('click', closeSettings);

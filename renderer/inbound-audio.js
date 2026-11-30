@@ -10,6 +10,7 @@ window.InboundAudio = (function () {
   // Standalone mic monitor so the agent can test the mic + noise cancellation when
   // NOT on a live call (it opens its own mic → gate worklet → meter, no RTP).
   let monCtx = null, monStream = null, monSource = null, monNode = null;
+  let spkDiag = null; // last playback-health report from the speaker worklet
 
   function pushNoiseCancel() {
     if (micNode) { try { micNode.port.postMessage({ ncOn, ncThr }); } catch (_) {} }
@@ -44,6 +45,7 @@ window.InboundAudio = (function () {
       await ctx.audioWorklet.addModule('vendor/spk-worklet.js');
       await ctx.audioWorklet.addModule('vendor/mic-worklet.js');
       spkNode = new AudioWorkletNode(ctx, 'spk-8k', { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [1] });
+      spkNode.port.onmessage = (e) => { if (e.data && e.data.diag) spkDiag = e.data.diag; };
       spkNode.connect(ctx.destination);
       micStream = await navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
@@ -118,5 +120,9 @@ window.InboundAudio = (function () {
     getNoiseCancel: () => ({ on: ncOn, thr: ncThr }),
     setMicLevel: (fn) => { onMicLevel = fn || null; },
     startMonitor, stopMonitor, setMeter,
+    // Playback-health diagnostics for the Settings panel: the real audio sample
+    // rate (should be 8000 — a fallback to 48000 would mean resampling distortion),
+    // plus underrun / hard-skip counts and current buffer depth.
+    getDiag: () => ({ rate: (ctx || monCtx) ? (ctx || monCtx).sampleRate : 0, under: spkDiag ? spkDiag.under : 0, trim: spkDiag ? spkDiag.trim : 0, ms: spkDiag ? spkDiag.avail : 0 }),
   };
 })();

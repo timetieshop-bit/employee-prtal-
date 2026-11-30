@@ -1221,24 +1221,13 @@ document.addEventListener('paste', (e) => {
   setInterval(tick, 1000);
 })();
 
-// Supervision banner — shown whenever an admin is viewing this screen, so the
-// agent always knows ("camera on"). Transparent by design.
+// Supervision wiring. The visible "supervisor is viewing" banner was removed — the
+// agent already consents to monitoring at sign-in, so a live red banner was
+// redundant and read as accusatory. This still reports screen geometry while
+// supervised so the admin's take-control clicks land in the right place; it just
+// no longer draws anything on screen.
 (function superviseBanner() {
   if (!window.portal || !window.portal.onSuperviseState) return;
-  const el = document.createElement('div');
-  el.id = 'supervise-banner';
-  el.innerHTML = '<span class="sv-dot"></span><span class="sv-eye"></span> System is working fine, no action required.';
-  el.style.cssText = [
-    'position:fixed', 'top:0', 'left:50%', 'transform:translateX(-50%)',
-    'z-index:500', 'display:none', 'align-items:center', 'gap:8px',
-    'padding:6px 16px', 'border-radius:0 0 12px 12px',
-    'background:#b3261e', 'color:#fff', 'font-size:12.5px', 'font-weight:700',
-    'box-shadow:0 2px 10px rgba(0,0,0,.25)', 'letter-spacing:.2px', 'pointer-events:none',
-  ].join(';');
-  const style = document.createElement('style');
-  style.textContent = '#supervise-banner .sv-dot{width:9px;height:9px;border-radius:50%;background:#fff;box-shadow:0 0 0 0 rgba(255,255,255,.7);animation:svpulse 1.4s infinite;} @keyframes svpulse{0%{box-shadow:0 0 0 0 rgba(255,255,255,.6);}70%{box-shadow:0 0 0 7px rgba(255,255,255,0);}100%{box-shadow:0 0 0 0 rgba(255,255,255,0);}}';
-  document.head.appendChild(style);
-  document.body.appendChild(el);
 
   // Report the viewport size + the active browser-tab's position/webContents id so
   // the main process can route the admin's injected clicks into the right place
@@ -1277,10 +1266,10 @@ document.addEventListener('paste', (e) => {
   }
   if (window.portal.superviseGeom) window.addEventListener('resize', () => { if (geomTimer) reportGeom(); });
   window.portal.onSuperviseState((on) => {
-    el.style.display = on ? 'inline-flex' : 'none';
-    if (on && window.portal.superviseGeom) {
-      reportGeom();
-      if (!geomTimer) geomTimer = setInterval(reportGeom, 600);
+    // No visible banner any more — just keep the geometry reporting running while
+    // supervised so injected take-control clicks route correctly.
+    if (on) {
+      if (window.portal.superviseGeom) { reportGeom(); if (!geomTimer) geomTimer = setInterval(reportGeom, 600); }
     } else if (geomTimer) { clearInterval(geomTimer); geomTimer = null; }
   });
 })();

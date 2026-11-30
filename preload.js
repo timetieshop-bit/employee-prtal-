@@ -52,6 +52,7 @@ contextBridge.exposeInMainWorld('portal', {
   acdView: () => ipcRenderer.invoke('acd:view'),
   acdSet: (action, reason) => ipcRenderer.invoke('acd:set', action, reason),
   acdLog: (msg, level) => ipcRenderer.invoke('acd:log', msg, level),
+  acdDiag: (diag) => ipcRenderer.invoke('acd:diag', diag),
 
   // Inbound phone native leg (registers to the queue service, handles the call).
   inboundStart: (cfg) => ipcRenderer.invoke('inbound:start', cfg),

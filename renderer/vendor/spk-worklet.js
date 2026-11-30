@@ -1,17 +1,14 @@
 // Speaker worklet: receives 8 kHz Int16 PCM frames (decoded RTP) from the main
-// thread, buffers them through an ADAPTIVE JITTER BUFFER, and upsamples to the
-// audio context rate for playback.
+// thread, buffers them through an adaptive jitter buffer with DRIFT COMPENSATION,
+// and resamples to the audio context rate for playback.
 //
-// Why the jitter buffer matters: RTP packets never arrive perfectly evenly. On a
-// low-jitter link (office LAN) they land every ~20 ms like clockwork; on a home
-// / Wi-Fi link they bunch up and spread out. If we start draining the instant a
-// sample arrives (no cushion), any such spread empties the buffer between bursts
-// and the listener hears smooth audio, then a ~1 s dead gap, then smooth again —
-// NOT garble, just underrun. The cure is to hold a small target cushion ("prime")
-// so normal arrival jitter is absorbed, re-prime fully after an underrun instead
-// of chattering in and out of silence, and let the cushion grow on a bad link and
-// relax again on a good one. This is what makes a softphone feel smooth on the
-// same home connections where a zero-depth buffer stutters.
+// Why drift compensation matters: the far end's 8 kHz sample clock and this
+// machine's audio clock are never exactly equal, so the buffer slowly fills or
+// drains over seconds even on a perfectly clean network. The old code let it hit a
+// hard trim (skip ~200 ms at once) or an underrun — each an audible click/glitch
+// that recurs every time the drift accumulates. Instead we now nudge playback
+// speed by a hair (±0.5 %, inaudible for voice) to hold the buffer near target, so
+// it tracks the sender's clock smoothly and those periodic glitches disappear.
 class SpkProcessor extends AudioWorkletProcessor {
   constructor() {
     super();
@@ -20,15 +17,15 @@ class SpkProcessor extends AudioWorkletProcessor {
     this.buf = new Float32Array(this.size);
     this.w = 0; this.r = 0; this.phase = 0;
 
-    // Hold a steady ~100 ms like Asterisk/Vicidial's fixed jitterbuffer (jbmaxsize=100)
-    // rather than shrinking back toward near-zero between bursts — a too-shallow floor
-    // is what let gaps re-form on rough home links. It still GROWS on trouble, it just
-    // never drops below a solid 100 ms cushion.
     this.FLOOR = 800;   // 100 ms @ 8k — minimum target cushion (matches jbmaxsize=100)
-    this.CEIL  = 2800;  // 350 ms — max target cushion on a rough link
-    this.prime = 880;   // 110 ms — current target cushion (adaptive, floored at 100 ms)
-    this.playing = false; // false = filling (output muted) until `prime` is reached
-    this.stable = 0;      // consecutive clean output samples since the last underrun
+    this.CEIL  = 2800;  // 350 ms — max on a rough link
+    this.prime = 880;   // 110 ms — current target cushion
+    this.playing = false;
+    this.stable = 0;
+
+    // Diagnostics (surfaced in the Settings panel so we can see what's happening
+    // without DevTools): how many underruns and hard-skips have occurred.
+    this.under = 0; this.trim = 0; this.diagN = 0;
 
     this.port.onmessage = (e) => {
       const d = e.data; // Int16Array @8k
@@ -44,38 +41,42 @@ class SpkProcessor extends AudioWorkletProcessor {
     const out = outputs[0] && outputs[0][0];
     if (!out) return true;
 
-    // Cap latency: if far more than the target has piled up (a burst, or the
-    // sender's clock running slightly fast), skip forward to the target depth
-    // rather than drifting seconds behind the live call.
-    const HIGH = this.prime + 1600; // target + 200 ms
-    if (this._avail() > HIGH) { this.r = (this.r + (this._avail() - this.prime)) % this.size; }
+    // Hard safety cap only for GROSS overruns (keeps latency bounded if something
+    // breaks). Normal drift is handled by the gentle rate-tracking below, never a
+    // hard skip — a hard skip is the click/glitch we're removing.
+    const HARD = this.prime + 2400; // target + 300 ms
+    if (this._avail() > HARD) { this.r = (this.r + (this._avail() - this.prime)) % this.size; this.trim++; }
 
-    // (Re)prime: don't start — or restart after an underrun — until the target
-    // cushion has accumulated. While filling, output silence.
+    // Report diagnostics ~ every 2 s.
+    this.diagN += out.length;
+    if (this.diagN >= sampleRate * 2) {
+      this.diagN = 0;
+      this.port.postMessage({ diag: { under: this.under, trim: this.trim, avail: Math.round(this._avail() / 8) } }); // avail in ms
+    }
+
     if (!this.playing) {
       if (this._avail() >= this.prime) this.playing = true;
       else { for (let n = 0; n < out.length; n++) out[n] = 0; return true; }
     }
+
+    // Drift compensation: hold the buffer near target by nudging the read speed a
+    // hair. err>0 → too full → play slightly faster; err<0 → too empty → slower.
+    // Capped at ±0.5 % so the pitch shift is inaudible for speech.
+    const err = (this._avail() - this.prime) / this.prime;
+    const adj = Math.max(-0.005, Math.min(0.005, err * 0.04));
+    const step = this.step * (1 + adj);
 
     for (let n = 0; n < out.length; n++) {
       if (this._avail() > 2) {
         const a = this.buf[this.r];
         const b = this.buf[(this.r + 1) % this.size];
         out[n] = a + (b - a) * this.phase;
-        this.phase += this.step;
+        this.phase += step;
         while (this.phase >= 1) { this.phase -= 1; this.r = (this.r + 1) % this.size; }
-        // Clean playback for a while → relax the cushion back toward the floor so
-        // we don't hold needless latency on a link that has settled down.
         if (++this.stable > sampleRate * 8) { this.stable = 0; if (this.prime > this.FLOOR) this.prime -= 80; }
       } else {
-        // Underrun. Go quiet, WIDEN the cushion so the refill absorbs more jitter
-        // next time, and wait for a full re-prime before resuming (prevents the
-        // rapid in/out-of-silence chatter). Bumps once per underrun event, because
-        // once playing=false the top-of-process fill branch takes over until we
-        // have re-primed.
         for (let m = n; m < out.length; m++) out[m] = 0;
-        this.playing = false;
-        this.stable = 0;
+        this.playing = false; this.stable = 0; this.under++;
         this.prime = Math.min(this.CEIL, this.prime + 240);
         break;
       }

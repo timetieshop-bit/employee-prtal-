@@ -1311,6 +1311,7 @@ ipcMain.on('inbound:get', (e) => { e.returnValue = currentInbound; });
 ipcMain.handle('acd:view', async () => { try { return await apiCall('acd_agent.php', 'GET'); } catch (_) { return { ok: false }; } });
 ipcMain.handle('acd:set', async (_e, action, reason) => { try { return await apiCall('acd_agent.php', 'POST', { action, reason: reason || '' }); } catch (_) { return { ok: false }; } });
 ipcMain.handle('acd:log', async (_e, msg, level) => { try { return await apiCall('acd_agent.php', 'POST', { action: 'log', msg: String(msg || ''), level: level || 'info' }); } catch (_) { return { ok: false }; } });
+ipcMain.handle('acd:diag', async (_e, diag) => { try { return await apiCall('acd_agent.php', 'POST', { action: 'audiohealth', diag: diag || {} }); } catch (_) { return { ok: false }; } });
 
 // Renderer asks for the current sheet list (names + ids only, no URLs).
 ipcMain.on('sheets:get', (e) => { e.returnValue = currentSheets; });
