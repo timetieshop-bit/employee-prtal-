@@ -17,11 +17,39 @@ jobs:
         with:
           node-version: 20
 
+      # Cache the Electron + electron-builder helper binaries (electron.zip,
+      # winCodeSign, nsis, nsis-resources). electron-builder downloads these from
+      # GitHub on every run, and a single flaky download (the "status code 618"
+      # error) fails the whole build. Once cached, later runs reuse them and skip
+      # the download entirely.
+      - name: Cache electron-builder binaries
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~\AppData\Local\electron\Cache
+            ~\AppData\Local\electron-builder\Cache
+          key: ${{ runner.os }}-eb-${{ hashFiles('**/package.json') }}
+          restore-keys: |
+            ${{ runner.os }}-eb-
+
       - name: Install dependencies
         run: npm install
 
+      # Retry the build a few times so a transient GitHub download failure (618)
+      # doesn't fail the whole job — it almost always succeeds on the next attempt.
       - name: Build Windows installer
-        run: npm run dist
+        shell: pwsh
+        run: |
+          $max = 3
+          for ($i = 1; $i -le $max; $i++) {
+            Write-Host "Build attempt $i of $max..."
+            npm run dist
+            if ($LASTEXITCODE -eq 0) { exit 0 }
+            Write-Host "Attempt $i failed (exit $LASTEXITCODE); retrying in 15s..."
+            Start-Sleep -Seconds 15
+          }
+          Write-Host "All $max build attempts failed."
+          exit 1
 
       - name: Upload installer + update feed
         uses: actions/upload-artifact@v4
