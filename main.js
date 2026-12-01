@@ -1500,7 +1500,7 @@ ipcMain.handle('inbound:start', (_e, cfg) => {
     // Restart only if the identity/target changed.
     if (inboundPhone) {
       const c = inboundPhone.cfg || {};
-      if (c.serviceHost === cfg.serviceHost && c.servicePort === cfg.servicePort && c.ext === cfg.ext) return { ok: true };
+      if (c.serviceHost === cfg.serviceHost && c.servicePort === cfg.servicePort && c.ext === cfg.ext && c.wssUrl === cfg.wssUrl) return { ok: true };
       try { inboundPhone.stop(); } catch (_) {} inboundPhone = null;
     }
     try { cfg.version = app.getVersion(); } catch (_) {} // report build in the REGISTER User-Agent

@@ -198,6 +198,10 @@ class InboundPhone extends EventEmitter {
     this.cfg = cfg || {};
     this.localIp = primaryIPv4();
     this.sock = null; this.localPort = 0;
+    // Signalling transport: 'udp' (direct dgram, as always) or 'ws' (SIP over a
+    // secure WebSocket to the queue service, to tunnel past SIP-dropping DPI).
+    // RTP/media is ALWAYS plain UDP regardless — only signalling needs hiding.
+    this.mode = 'udp'; this.ws = null; this.wsToken = ''; this._wsReconnTimer = null;
     this.registered = false; this.regCseq = 1; this.regTimer = null; this.regAuthTries = 0;
     this.callId = rnd(8) + '@' + this.localIp;
     this.fromTag = rnd(6);
@@ -213,27 +217,64 @@ class InboundPhone extends EventEmitter {
     this.call = null; // active/ringing call dialog
   }
   _dbg(t) { this.emit('debug', t); }
+  // Transport is "up" enough for the register watchdogs to keep ticking. In WS
+  // mode we always keep them ticking (a REGISTER is sent when the socket is open;
+  // reconnection re-registers on open), so a transient link drop is never fatal.
+  _alive() { return !this._stopped && (this.mode === 'ws' ? true : !!this.sock); }
   start() {
+    this.mode = (this.cfg.wssUrl && /^wss?:\/\//i.test(this.cfg.wssUrl)) ? 'ws' : 'udp';
+    if (this.mode === 'ws') {
+      this._wsRinfo = { address: this.cfg.serviceHost, port: this.cfg.servicePort };
+      this.wsToken = rnd(6) + '.invalid'; // RFC 7118 pseudo-host for Via/Contact
+      this._wsConnect();
+      return;
+    }
     this.sock = dgram.createSocket('udp4');
     this.sock.on('error', () => {});
     this.sock.on('message', (buf, rinfo) => this._onMsg(buf.toString('utf8'), rinfo));
     this.sock.bind(() => { this.localPort = this.sock.address().port; this.register(); });
+  }
+  // ---- secure WebSocket signalling transport ----
+  _wsConnect() {
+    if (this._stopped) return;
+    let WS;
+    try { WS = require('ws'); } catch (e) { this.emit('registerFailed', 'ws module missing'); return; }
+    const url = this.cfg.wssUrl;
+    this.emit('status', 'connecting (wss) to ' + url + ' …');
+    let ws;
+    try { ws = new WS(url, 'sip', { handshakeTimeout: 12000, perMessageDeflate: false }); }
+    catch (e) { this._wsRetry(); return; }
+    this.ws = ws;
+    ws.on('open', () => { this.emit('status', 'wss connected'); this.register(); });
+    ws.on('message', (data) => { try { this._onMsg(data.toString('utf8'), this._wsRinfo); } catch (_) {} });
+    ws.on('error', () => {}); // 'close' always follows; retry is handled there
+    ws.on('close', () => {
+      this.ws = null; this.registered = false;
+      if (!this._stopped) this._wsRetry();
+    });
+  }
+  _wsRetry() {
+    if (this._stopped || this._wsReconnTimer) return;
+    this.emit('status', 'wss link lost — reconnecting in 5s…');
+    this._wsReconnTimer = setTimeout(() => { this._wsReconnTimer = null; if (!this._stopped) this._wsConnect(); }, 5000);
   }
   stop() {
     if (this.regTimer) clearTimeout(this.regTimer);
     if (this._reregTimer) { clearTimeout(this._reregTimer); this._reregTimer = null; }
     if (this._regConfirm) { clearTimeout(this._regConfirm); this._regConfirm = null; }
     if (this._kaTimer) { clearInterval(this._kaTimer); this._kaTimer = null; }
+    if (this._wsReconnTimer) { clearTimeout(this._wsReconnTimer); this._wsReconnTimer = null; }
     this._stopped = true;
     try { this.register(0); } catch (_) {}
     if (this.call) { try { this.hangup(); } catch (_) {} }
-    try { this.sock && this.sock.close(); } catch (_) {}
-    this.sock = null; this.registered = false;
+    if (this.mode === 'ws') { try { this.ws && this.ws.close(); } catch (_) {} this.ws = null; }
+    else { try { this.sock && this.sock.close(); } catch (_) {} this.sock = null; }
+    this.registered = false;
   }
   _retryLater() {
-    if (this._stopped || !this.sock || this._reregTimer) return;
+    if (this._stopped || this._reregTimer || !this._alive()) return;
     this.emit('status', 'registration will retry in 5s…');
-    this._reregTimer = setTimeout(() => { this._reregTimer = null; if (!this._stopped && this.sock) this.register(); }, 5000);
+    this._reregTimer = setTimeout(() => { this._reregTimer = null; if (this._alive()) this.register(); }, 5000);
   }
   // A periodic registration REFRESH that survives a dropped packet without waiting
   // a whole cycle: it sends a REGISTER and, if no 2xx comes back within 5s, resends
@@ -249,7 +290,7 @@ class InboundPhone extends EventEmitter {
     if (this._regConfirm) clearTimeout(this._regConfirm);
     this._regConfirm = setTimeout(() => {
       this._regConfirm = null;
-      if (this._stopped || !this.sock) return;
+      if (!this._alive()) return;
       if ((this._refreshTries || 0) >= 4) {
         // Still no reply after several fast retries — the link is likely down. DO
         // NOT stop: the refresh loop only re-arms on a successful 2xx, so bailing
@@ -272,13 +313,33 @@ class InboundPhone extends EventEmitter {
   // the (infrequent) SIP re-registrations.
   _startKeepalive() {
     if (this._kaTimer || this._stopped) return;
+    if (this.mode === 'ws') return; // WS ping/pong + the bridge keep the link alive
     this._kaTimer = setInterval(() => {
       try { this.sock && this.sock.send(Buffer.from('\r\n\r\n'), this.cfg.servicePort, this.cfg.serviceHost); } catch (_) {}
     }, 25000);
   }
-  _send(msg) { try { this.sock.send(Buffer.from(msg), this.cfg.servicePort, this.cfg.serviceHost); } catch (_) {} }
-  _via(branch) { return `Via: SIP/2.0/UDP ${this.localIp}:${this.localPort};branch=z9hG4bK${branch};rport`; }
-  _contact() { return `<sip:${this.cfg.ext}@${this.localIp}:${this.localPort}>`; }
+  // Single send primitive for both transports. In WS mode every message goes up
+  // the one WebSocket (the service routes replies back over it by connection, so
+  // the UDP rinfo is irrelevant); in UDP mode it goes to rinfo, or to the service
+  // when rinfo is null.
+  _tx(out, rinfo) {
+    if (this.mode === 'ws') {
+      try { if (this.ws && this.ws.readyState === 1) this.ws.send(out); } catch (_) {}
+      return;
+    }
+    const port = rinfo ? rinfo.port : this.cfg.servicePort;
+    const ip = rinfo ? rinfo.address : this.cfg.serviceHost;
+    try { this.sock.send(Buffer.from(out), port, ip); } catch (_) {}
+  }
+  _send(msg) { this._tx(msg, null); }
+  _via(branch) {
+    if (this.mode === 'ws') return `Via: SIP/2.0/WS ${this.wsToken};branch=z9hG4bK${branch};rport`;
+    return `Via: SIP/2.0/UDP ${this.localIp}:${this.localPort};branch=z9hG4bK${branch};rport`;
+  }
+  _contact() {
+    if (this.mode === 'ws') return `<sip:${this.cfg.ext}@${this.wsToken};transport=ws>`;
+    return `<sip:${this.cfg.ext}@${this.localIp}:${this.localPort}>`;
+  }
 
   // ---- REGISTER to the queue service ----
   register(expires) {
@@ -293,7 +354,9 @@ class InboundPhone extends EventEmitter {
     if (!auth) this.emit('status', 'registering to ' + c.serviceHost + ':' + c.servicePort + ' as ' + c.ext + '…');
     if (this._regWatch) clearTimeout(this._regWatch);
     this._regWatch = setTimeout(() => {
-      if (!this.registered) this.emit('registerFailed', 'no response from queue service at ' + c.serviceHost + ':' + c.servicePort + ' — check it is running and UDP ' + c.servicePort + ' is open');
+      if (!this.registered) this.emit('registerFailed', this.mode === 'ws'
+        ? 'no response from queue service over wss (' + (c.wssUrl || '') + ') — check the bridge is running'
+        : 'no response from queue service at ' + c.serviceHost + ':' + c.servicePort + ' — check it is running and UDP ' + c.servicePort + ' is open');
     }, 6000);
     const lines = [
       `REGISTER ${uri} SIP/2.0`,
@@ -430,7 +493,7 @@ class InboundPhone extends EventEmitter {
       'To: ' + (req.headers['to'] || '') + (code >= 200 && !/tag=/.test(req.headers['to'] || '') && this.call ? ';tag=' + this.call.toTag : ''),
       'Call-ID: ' + (req.headers['call-id'] || ''), 'CSeq: ' + (req.headers['cseq'] || ''),
     ].concat(extra || []).concat(['Content-Length: 0', '', '']);
-    try { this.sock.send(Buffer.from(lines.join('\r\n')), rinfo.port, rinfo.address); } catch (_) {}
+    this._tx(lines.join('\r\n'), rinfo);
   }
 
   _onMsg(str, rinfo) {
