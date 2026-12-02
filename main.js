@@ -1719,8 +1719,18 @@ async function reportClose() {
 app.on('before-quit', async (e) => {
   if (!reportedClose && currentToken) {
     e.preventDefault();
+    // Take the agent offline on quit so they don't linger as "active" on the
+    // inbound wallboard. De-registering the ACD phone flips the server-side
+    // registration to 0 (→ status offline); we also mark presence paused for an
+    // immediate "not taking calls" state in case the de-register is slow to sync,
+    // and stop the outbound phone. Same cleanup a normal power-off does.
+    try { if (inboundPhone) inboundPhone.stop(); } catch (_) {}
+    try { if (nativePhone) nativePhone.stop(); } catch (_) {}
+    try { await apiCall('acd_agent.php', 'POST', { action: 'pause', reason: 'app closed' }); } catch (_) {}
     await reportClose();
     await clearWinClipboard(); // safety net for any other quit path
+    await new Promise((r) => setTimeout(r, 350)); // let the SIP de-register packet flush before exit
+    inboundPhone = null; nativePhone = null;
     app.quit();
   }
 });
