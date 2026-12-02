@@ -53,7 +53,10 @@ class SincDown {
 class MicProcessor extends AudioWorkletProcessor {
   constructor() {
     super();
-    this.rs = new SincDown(sampleRate, 8000, 8); // band-limited downsample to 8 kHz
+    // Band-limited downsample to 8 kHz. Z=16 → ~192 taps at 48 kHz, which keeps the
+    // passband flat across the telephony band (to ~3.6 kHz) with −70 dB alias
+    // rejection. A shorter filter rolled off the top of the voice band. CPU is trivial.
+    this.rs = new SincDown(sampleRate, 8000, 16);
     this.frame = new Int16Array(160);
     this.n = 0;
 
