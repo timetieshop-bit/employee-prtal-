@@ -134,13 +134,18 @@
   // the mic meter (0 = off/passes everything). Older builds saved off/low/med/high/max.
   const NC_WORDS = { off: 0, low: 25, med: 50, high: 75, max: 100 };
   function ncLoad() {
+    // The global NoiseControl is the single source of truth; fall back to the
+    // legacy per-phone value only if it isn't available yet.
+    try { if (window.NoiseControl) return window.NoiseControl.get().thr; } catch (_) {}
     let v = 0; try { v = localStorage.getItem('inb-nc'); } catch (_) {}
     if (v === null || v === undefined) return 0;
     if (NC_WORDS[v] !== undefined) return NC_WORDS[v];
     const n = parseInt(v, 10); return isNaN(n) ? 0 : Math.max(0, Math.min(100, n));
   }
   function ncWord(v) { return v === 0 ? 'Off' : 'Line at ' + v + '%'; }
-  function applyNC(v) { try { window.InboundAudio && window.InboundAudio.setNoiseCancel(v > 0, v); } catch (_) {} }
+  // Delegate to the global control so this slider, the top-bar modal, the other
+  // phones and in-app websites all share one setting.
+  function applyNC(v) { try { if (window.NoiseControl) window.NoiseControl.set(v); else if (window.InboundAudio) window.InboundAudio.setNoiseCancel(v > 0, v); } catch (_) {} }
   (function initNoiseCancel() {
     const range = $('inb-nc-range'), valEl = $('inb-nc-val'), meter = $('inb-meter-fill'), mark = $('inb-meter-mark');
     if (!range) return;
@@ -151,6 +156,8 @@
       if (mark) { mark.style.left = v + '%'; mark.classList.toggle('on', v > 0); }
     };
     range.value = cur; paint(cur); applyNC(cur);
+    // Keep this slider in sync when the setting is changed from the top-bar modal.
+    try { window.NoiseControl && window.NoiseControl.onChange((s) => { cur = s.thr; range.value = cur; paint(cur); }); } catch (_) {}
     range.addEventListener('input', () => {
       cur = parseInt(range.value, 10) || 0;
       paint(cur); applyNC(cur);
@@ -183,8 +190,8 @@
       if (!diagEl) return;
       let d = null; try { d = window.InboundAudio && window.InboundAudio.getDiag(); } catch (_) {}
       if (!d || !d.rate) { diagEl.textContent = 'Start/so a call is active to measure.'; return; }
-      const rateNote = d.rate === 8000 ? 'OK' : '⚠ not 8000 (resampling)';
-      diagEl.innerHTML = 'Sample rate: <b>' + d.rate + ' Hz</b> (' + rateNote + ') · buffer ' + d.ms + 'ms · underruns ' + d.under + ' · skips ' + d.trim;
+      const health = (d.under + d.trim) === 0 ? 'clean' : (d.under + d.trim) < 5 ? 'minor glitches' : '⚠ check network';
+      diagEl.innerHTML = 'Sample rate: <b>' + d.rate + ' Hz</b> (resampled, ' + health + ') · buffer ' + d.ms + 'ms · underruns ' + d.under + ' · skips ' + d.trim;
     }
     function openSettings() {
       if (!panelEl) return;

@@ -1,6 +1,6 @@
 {
   "name": "employee-portal",
-  "version": "0.9.89",
+  "version": "0.9.91",
   "description": "Employee portal - step 1: proxy, embedded browser, auth, shift timer",
   "main": "main.js",
   "scripts": {
@@ -20,10 +20,18 @@
   "build": {
     "appId": "com.company.employeeportal",
     "productName": "Employee Portal",
-    "files": ["**/*"],
-    "win": { "target": "nsis" },
-    "mac": { "target": "dmg" },
-    "linux": { "target": "AppImage" },
+    "files": [
+      "**/*"
+    ],
+    "win": {
+      "target": "nsis"
+    },
+    "mac": {
+      "target": "dmg"
+    },
+    "linux": {
+      "target": "AppImage"
+    },
     "publish": [
       {
         "provider": "generic",

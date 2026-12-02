@@ -54,6 +54,10 @@ contextBridge.exposeInMainWorld('portal', {
   acdLog: (msg, level) => ipcRenderer.invoke('acd:log', msg, level),
   acdDiag: (diag) => ipcRenderer.invoke('acd:diag', diag),
 
+  // Global noise-cancel: push the current gate setting to the main process, which
+  // broadcasts it to the embedded-browser pages so their mic (getUserMedia) is gated too.
+  ncSet: (on, thr) => { try { ipcRenderer.send('nc:set', { on: !!on, thr: thr | 0 }); } catch (_) {} },
+
   // Inbound phone native leg (registers to the queue service, handles the call).
   inboundStart: (cfg) => ipcRenderer.invoke('inbound:start', cfg),
   inboundAnswer: () => ipcRenderer.invoke('inbound:answer'),

@@ -362,3 +362,64 @@ try { window.__EP_APP = true; window.__EMPLOYEE_PORTAL = true; } catch (_) {}
     if (!document.head) document.addEventListener('DOMContentLoaded', mount, { once: true });
   } catch (_) {}
 })();
+
+// ============================================================
+// Global noise cancellation for websites: when the app's gate is ON, route any
+// mic the page requests through a loudness gate before the page receives it, so
+// web dialers / meetings opened in the portal get the same cleaned mic as our
+// phones. Fully fail-safe: any error (or gate OFF) hands back the untouched mic.
+// ============================================================
+(() => {
+  let ipc = null;
+  try { ipc = require('electron').ipcRenderer; } catch (_) { return; }
+  const md = navigator.mediaDevices;
+  if (!md || !md.getUserMedia) return;
+
+  let nc = { on: false, thr: 0 };
+  try { nc = ipc.sendSync('nc:get') || nc; } catch (_) {}
+  const gates = new Set();
+  try { ipc.on('nc:update', (_e, s) => { nc = s || nc; gates.forEach((g) => { try { g.update(nc); } catch (_) {} }); }); } catch (_) {}
+
+  // The gate worklet (native rate, pass-through). Same loudness gate the phones
+  // use (env*320 threshold scale, hysteresis), with time constants rate-matched.
+  const workletSrc =
+    "class NCGate extends AudioWorkletProcessor{constructor(){super();this.env=0;this.open=false;this.gain=1;this.ncOn=true;this.ncThr=20;" +
+    "var r=8000/sampleRate;this.rR=1-Math.pow(0.75,r);this.rF=1-Math.pow(0.98,r);this.gO=1-Math.pow(0.9,r);this.gC=1-Math.pow(0.9982,r);" +
+    "this.port.onmessage=function(e){var d=e.data||{};if(typeof d.ncOn==='boolean')this.ncOn=d.ncOn;if(typeof d.ncThr==='number')this.ncThr=Math.max(0,Math.min(100,d.ncThr));}.bind(this);}" +
+    "process(inputs,outputs){var inp=inputs[0],outp=outputs[0];if(!inp||!inp.length||!outp||!outp.length)return true;var inCh=inp[0],n=inCh.length;" +
+    "for(var i=0;i<n;i++){var x=inCh[i],a=x<0?-x:x;this.env+=(a-this.env)*(a>this.env?this.rR:this.rF);var p=this.env*320;" +
+    "if(!this.open&&p>this.ncThr)this.open=true;else if(this.open&&p<this.ncThr*0.7)this.open=false;" +
+    "var t=(!this.ncOn)?1:(this.open?1:0.04);var rt=t>this.gain?this.gO:this.gC;this.gain+=(t-this.gain)*rt;" +
+    "for(var c=0;c<outp.length;c++){var ic=inp[c]||inCh;outp[c][i]=ic[i]*this.gain;}}return true;}}registerProcessor('nc-gate',NCGate);";
+  let workletUrl = null;
+  try { workletUrl = URL.createObjectURL(new Blob([workletSrc], { type: 'application/javascript' })); } catch (_) {}
+
+  const orig = md.getUserMedia.bind(md);
+  md.getUserMedia = async function (constraints) {
+    const stream = await orig(constraints);
+    try {
+      if (!nc.on || !(nc.thr > 0) || !constraints || !constraints.audio || !workletUrl) return stream;
+      const aTracks = stream.getAudioTracks();
+      if (!aTracks.length) return stream;
+      const AC = window.AudioContext || window.webkitAudioContext;
+      const ctx = new AC();
+      await ctx.audioWorklet.addModule(workletUrl);
+      const src = ctx.createMediaStreamSource(new MediaStream(aTracks));
+      const gate = new AudioWorkletNode(ctx, 'nc-gate');
+      gate.port.postMessage({ ncOn: true, ncThr: nc.thr });
+      const dest = ctx.createMediaStreamDestination();
+      src.connect(gate); gate.connect(dest);
+      const out = dest.stream;
+      stream.getVideoTracks().forEach((t) => out.addTrack(t)); // keep camera untouched
+      const holder = { update: (s) => { try { gate.port.postMessage({ ncOn: !!s.on, ncThr: s.thr }); } catch (_) {} } };
+      gates.add(holder);
+      const cleanup = () => { try { aTracks.forEach((t) => t.stop()); } catch (_) {} try { ctx.close(); } catch (_) {} gates.delete(holder); };
+      const outAudio = out.getAudioTracks()[0];
+      if (outAudio) { const os = outAudio.stop.bind(outAudio); outAudio.stop = function () { try { os(); } catch (_) {} cleanup(); }; }
+      aTracks.forEach((t) => t.addEventListener('ended', cleanup));
+      return out;
+    } catch (_) {
+      return stream; // fail safe: the page always gets a working mic
+    }
+  };
+})();

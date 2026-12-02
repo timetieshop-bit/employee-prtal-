@@ -105,6 +105,12 @@
         <span id="inbound-dot" class="phone2-dot" title="Not ready"></span>
       </button>
 
+      <!-- Global noise cancellation (all phones + in-app websites) -->
+      <button id="nc-btn" class="pilltool" title="Noise cancellation" aria-label="Noise cancellation" aria-pressed="false">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a4 4 0 0 0-4 4v4a4 4 0 0 0 8 0V7a4 4 0 0 0-4-4z" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><path d="M4 4l16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+        <span class="pill-tx">Noise</span>
+      </button>
+
       <!-- Admin only: live agent supervision -->
       <button id="sv-btn" class="pilltool" hidden title="Live agents — view and assist screens" aria-label="Live agents">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z" fill="none" stroke="currentColor" stroke-width="1.7"/><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="1.7"/></svg>
@@ -739,6 +745,7 @@
   <script src="phone.js"></script>
   <script src="phone2.js"></script>
   <script src="inbound-audio.js"></script>
+  <script src="nc-control.js"></script>
   <script src="inbound.js"></script>
   <script src="supervise.js"></script>
   <script src="train.js"></script>

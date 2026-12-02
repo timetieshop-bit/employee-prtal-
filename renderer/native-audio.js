@@ -4,6 +4,12 @@
 window.NativeAudio = (function () {
   let ctx = null, micNode = null, spkNode = null, micStream = null, micSource = null, started = false;
 
+  // Noise-cancel (voice gate) state, driven globally by NoiseControl. The gate
+  // itself lives in mic-worklet ('mic-8k'); we just forward the current setting to
+  // it. Stored here so it's re-applied whenever the phone (re)starts.
+  let ncOn = false, ncThr = 0;
+  function pushNC() { try { micNode && micNode.port.postMessage({ ncOn, ncThr }); } catch (_) {} }
+
   // Optional tap on the inbound (customer) PCM — used to feed live captions.
   // Set to a function(Int16Array @8k); cleared with null.
   let pcmTap = null;
@@ -44,6 +50,7 @@ window.NativeAudio = (function () {
         try { window.portal.nativeMic(new Uint8Array(f.buffer, f.byteOffset, f.byteLength)); } catch (_) {}
       };
       micSource.connect(micNode);
+      pushNC(); // apply the current global noise-cancel setting to this phone's mic
       started = true;
       return true;
     } catch (e) {
@@ -65,5 +72,8 @@ window.NativeAudio = (function () {
   return {
     start, stop, isStarted: () => started,
     setPcmTap: (fn) => { pcmTap = fn || null; },  // Int16Array @8k, or null to clear
+    // Called by NoiseControl whenever the global gate setting changes. Stored and
+    // re-applied on start, so it works whether or not a call is live.
+    setNoiseCancel: (on, thr) => { ncOn = !!on; ncThr = Math.max(0, Math.min(100, thr || 0)); pushNC(); },
   };
 })();

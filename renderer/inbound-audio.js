@@ -6,7 +6,7 @@ window.InboundAudio = (function () {
   let ctx = null, micNode = null, spkNode = null, micStream = null, micSource = null, started = false;
   let pcmTap = null; // optional tap on the caller PCM for live captions
   let ncOn = false, ncThr = 20; // voice-gate: enabled + threshold in meter-% (0..100)
-  let onMicLevel = null;           // UI meter callback
+  let micLevelFns = [];            // UI meter callbacks (fan-out: inbound panel + global modal)
   // Standalone mic monitor so the agent can test the mic + noise cancellation when
   // NOT on a live call (it opens its own mic → gate worklet → meter, no RTP).
   let monCtx = null, monStream = null, monSource = null, monNode = null;
@@ -16,7 +16,7 @@ window.InboundAudio = (function () {
     if (micNode) { try { micNode.port.postMessage({ ncOn, ncThr }); } catch (_) {} }
     if (monNode) { try { monNode.port.postMessage({ ncOn, ncThr }); } catch (_) {} }
   }
-  function emitLevel(d) { if (d && d.lvl !== undefined) { if (onMicLevel) { try { onMicLevel(d.lvl); } catch (_) {} } return true; } return false; }
+  function emitLevel(d) { if (d && d.lvl !== undefined) { for (const fn of micLevelFns) { try { fn(d.lvl); } catch (_) {} } return true; } return false; }
 
   if (window.portal && window.portal.onInboundAudio) {
     window.portal.onInboundAudio((buf) => {
@@ -34,13 +34,13 @@ window.InboundAudio = (function () {
   async function start() {
     if (started) return true;
     try {
-      // Run the whole pipeline at 8 kHz so the browser's high-quality resampler
-      // does the mic downsample (device rate → 8k) with proper anti-aliasing,
-      // instead of our naive one. This removes the grainy distortion on the
-      // agent→customer path. Falls back to the default rate if 8k isn't allowed
-      // (the worklets still resample, now with a box low-pass).
-      try { ctx = new AudioContext({ sampleRate: 8000 }); }
-      catch (_) { ctx = new AudioContext(); }
+      // Run at the device's NATIVE sample rate. The worklets now do proper
+      // band-limited (windowed-sinc) resampling 8k↔native in both directions, so we
+      // no longer need to force an 8 kHz context. Forcing 8k only worked on devices
+      // that accepted it; on the rest it silently fell back to 48k + a crude
+      // resampler, which was the device-dependent distortion. Native rate + a real
+      // resampler is clean on every machine (what softphones/Zoom do).
+      ctx = new AudioContext();
       if (ctx.state === 'suspended') await ctx.resume();
       await ctx.audioWorklet.addModule('vendor/spk-worklet.js');
       await ctx.audioWorklet.addModule('vendor/mic-worklet.js');
@@ -86,7 +86,7 @@ window.InboundAudio = (function () {
     if (started) { setMeter(true); return true; }
     if (monCtx) { setMeter(true); return true; }
     try {
-      try { monCtx = new AudioContext({ sampleRate: 8000 }); } catch (_) { monCtx = new AudioContext(); }
+      monCtx = new AudioContext(); // native rate; the mic worklet resamples to 8k with proper anti-aliasing
       if (monCtx.state === 'suspended') await monCtx.resume();
       await monCtx.audioWorklet.addModule('vendor/mic-worklet.js');
       monStream = await navigator.mediaDevices.getUserMedia({
@@ -118,11 +118,12 @@ window.InboundAudio = (function () {
       pushNoiseCancel();
     },
     getNoiseCancel: () => ({ on: ncOn, thr: ncThr }),
-    setMicLevel: (fn) => { onMicLevel = fn || null; },
+    setMicLevel: (fn) => { if (typeof fn === 'function' && micLevelFns.indexOf(fn) === -1) micLevelFns.push(fn); },
     startMonitor, stopMonitor, setMeter,
-    // Playback-health diagnostics for the Settings panel: the real audio sample
-    // rate (should be 8000 — a fallback to 48000 would mean resampling distortion),
-    // plus underrun / hard-skip counts and current buffer depth.
+    // Playback-health diagnostics for the Settings panel: the device's native
+    // audio sample rate (any rate is fine now — the worklets band-limit-resample
+    // properly), plus underrun / hard-skip counts and current buffer depth. The
+    // health signal to watch is underruns/skips, not the rate.
     getDiag: () => ({ rate: (ctx || monCtx) ? (ctx || monCtx).sampleRate : 0, under: spkDiag ? spkDiag.under : 0, trim: spkDiag ? spkDiag.trim : 0, ms: spkDiag ? spkDiag.avail : 0 }),
   };
 })();

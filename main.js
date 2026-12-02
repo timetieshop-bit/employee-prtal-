@@ -1606,6 +1606,20 @@ ipcMain.on('shift:end', (_e, ms) => { currentShiftEndMs = Number(ms) || 0; });
 // App version (shown in the UI so an update is visibly confirmable).
 ipcMain.on('app:version', (e) => { e.returnValue = app.getVersion(); });
 
+// --- Global noise-cancel -----------------------------------------------------
+// The renderer (NoiseControl) owns the gate setting and applies it to the phones
+// directly; it also pushes it here so embedded-browser pages (which capture the
+// mic in their own process) can gate getUserMedia. We keep the latest value and
+// broadcast changes to every webContents, including the <webview> guests.
+let ncState = { on: false, thr: 0 };
+ipcMain.on('nc:get', (e) => { e.returnValue = ncState; });
+ipcMain.on('nc:set', (_e, s) => {
+  ncState = { on: !!(s && s.on), thr: Math.max(0, Math.min(100, (s && s.thr) | 0)) };
+  try {
+    webContents.getAllWebContents().forEach((wc) => { try { wc.send('nc:update', ncState); } catch (_) {} });
+  } catch (_) {}
+});
+
 // --- Monitoring IPC --------------------------------------------------------
 ipcMain.handle('monitor:heartbeat', async () => {
   try { return await apiCall('heartbeat.php', 'POST'); }
