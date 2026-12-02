@@ -2,25 +2,21 @@
 // thread, buffers them through an adaptive jitter buffer with DRIFT COMPENSATION,
 // and resamples to the audio-context rate for playback.
 //
-// RESAMPLING (the audio-quality fix): playback is upsampled 8 kHz -> context rate
-// with a band-limited WINDOWED-SINC interpolator. The previous build used linear
-// interpolation, which on any machine whose audio device ran the context at 48 kHz
-// (instead of accepting a forced 8 kHz context) injected ~ -31 dB of image/harmonic
-// energy — an audible buzz/warble that appeared regardless of network quality. The
-// windowed-sinc kernel drops that to ~ -67 dB (inaudible), matching what real
-// softphones (and Zoom) do, so audio is clean on every device rather than only on
-// the ones that happened to accept an 8 kHz context.
+// RESAMPLING: playback is upsampled 8 kHz -> context rate with a band-limited
+// WINDOWED-SINC interpolator (48 taps), flat across the telephony band.
 //
-// Why drift compensation matters: the far end's 8 kHz sample clock and this
-// machine's audio clock are never exactly equal, so the buffer slowly fills or
-// drains over seconds even on a perfectly clean network. We nudge playback speed by
-// a hair (±0.5 %, inaudible for voice) to hold the buffer near target so it tracks
-// the sender's clock smoothly, instead of hard-trimming (~200 ms skip = a click).
+// JITTER CONCEALMENT (the glitch fix): when a late packet leaves the buffer
+// momentarily empty (jitter spike), the old code hard-muted to silence and waited
+// to rebuild — which is exactly the click/gap the agent heard on a jittery path.
+// Now, on a brief starve, we CONCEAL: continue the voice by repeating its last
+// pitch period with a gentle decay (classic PLC), then OVERLAP-ADD back to the real
+// audio the instant packets resume. A short jitter gap becomes a near-inaudible
+// blur instead of a click. Only a SUSTAINED outage (> ~80 ms) falls back to silence
+// + re-prime, because repeating longer than that sounds robotic. This hides the
+// symptom gracefully; the root cure for a jittery path is still a closer server.
 
 function _sinc(x) { if (Math.abs(x) < 1e-9) return 1; const p = Math.PI * x; return Math.sin(p) / p; }
 function _black(t, half) { if (Math.abs(t) > half) return 0; const x = (t + half) / (2 * half); return 0.42 - 0.5 * Math.cos(2 * Math.PI * x) + 0.08 * Math.cos(4 * Math.PI * x); }
-// Polyphase windowed-sinc table: `sub` fractional phases × `taps` coefficients,
-// each row normalised to unity DC gain. fc = normalised cutoff (cycles/input-sample).
 function _buildKernel(fc, taps, sub) {
   const half = taps / 2, tbl = [];
   for (let p = 0; p < sub; p++) {
@@ -40,24 +36,46 @@ class SpkProcessor extends AudioWorkletProcessor {
     this.buf = new Float32Array(this.size);
     this.w = 0; this.r = 0; this.phase = 0;
 
-    // Band-limited upsample kernel (8k -> context rate). fc = 0.5 = the 8k input
-    // Nyquist (4 kHz). 48 taps keeps the passband FLAT across the whole telephony
-    // band (to ~3.6 kHz): a shorter filter rolled off the top of the voice (−0.9 dB
-    // at 3.4 kHz, −1.9 at 3.6 kHz), which dulled consonant clarity. CPU is trivial.
     this.SUB = 512; this.taps = 48; this.half = this.taps / 2;
     this.tbl = _buildKernel(0.5, this.taps, this.SUB);
 
-    this.FLOOR = 800;   // 100 ms @ 8k — minimum target cushion (matches jbmaxsize=100)
-    this.CEIL  = 2800;  // 350 ms — max on a rough link
-    this.prime = 880;   // 110 ms — current target cushion
+    this.FLOOR = 800;   // 100 ms @ 8k
+    this.CEIL  = 2800;  // 350 ms
+    this.prime = 880;   // 110 ms target cushion
     this.playing = false;
     this.stable = 0;
 
-    // Diagnostics (surfaced in the Settings panel): underruns and hard-skips.
+    // Concealment state.
+    this.concealing = false;
+    this.concealP = 80;          // detected pitch period (samples @8k)
+    this.concealGain = 1;        // decaying amplitude during a conceal event
+    this.concealElapsed = 0;     // samples concealed in the current event
+    this.CONCEAL_MAX = 640;      // 80 ms — beyond this, give up to silence
+    this.OLA = 32;               // 4 ms overlap-add when real audio resumes
+
+    // Diagnostics: "gaps" = starvation events (now concealed), "trim" = overflow skips.
     this.under = 0; this.trim = 0; this.diagN = 0;
 
     this.port.onmessage = (e) => {
       const d = e.data; // Int16Array @8k
+      if (this.concealing) {
+        // Real audio resumed mid-conceal: overlap-add the incoming onset onto a
+        // short continuation of the concealed waveform, so there's no seam/click.
+        const P = this.concealP, olap = Math.min(this.OLA, d.length);
+        for (let i = 0; i < d.length; i++) {
+          let s = d[i] / 32768;
+          if (i < olap) {
+            const cont = this.buf[(this.w - P + i + this.size) % this.size] * this.concealGain;
+            const a = i / olap;
+            s = cont * (1 - a) + s * a;
+          }
+          this.buf[this.w] = s;
+          this.w = (this.w + 1) % this.size;
+          if (this.w === this.r) this.r = (this.r + 1) % this.size;
+        }
+        this.concealing = false; this.concealGain = 1; this.concealElapsed = 0;
+        return;
+      }
       for (let i = 0; i < d.length; i++) {
         this.buf[this.w] = d[i] / 32768;
         this.w = (this.w + 1) % this.size;
@@ -66,20 +84,56 @@ class SpkProcessor extends AudioWorkletProcessor {
     };
   }
   _avail() { return (this.w - this.r + this.size) % this.size; }
+
+  // Estimate the pitch period of the most recent audio by normalised autocorrelation
+  // (lags 40–160 samples = ~50–200 Hz). Run once per conceal event (cheap, rare).
+  _pitch() {
+    const N = 256, minP = 40, maxP = 160;
+    let best = 80, bestScore = -1e9;
+    for (let lag = minP; lag <= maxP; lag++) {
+      let c = 0, e = 0;
+      for (let i = 0; i < N; i++) {
+        const a = this.buf[(this.w - 1 - i + this.size) % this.size];
+        const b = this.buf[(this.w - 1 - i - lag + this.size) % this.size];
+        c += a * b; e += b * b;
+      }
+      const score = e > 1e-6 ? c / Math.sqrt(e) : 0;
+      if (score > bestScore) { bestScore = score; best = lag; }
+    }
+    return best;
+  }
+
+  // Append ~one pitch period of concealment into the ring: continue the waveform
+  // one period back, with a per-period decay so it fades if the gap drags on.
+  _conceal() {
+    if (this.concealElapsed === 0) {
+      this.concealP = this._pitch();
+      this.concealGain = 1;
+      this.concealing = true;
+      this.under++;                 // count one glitch EVENT (not per sample)
+    }
+    const P = this.concealP;
+    for (let i = 0; i < P && this.concealElapsed < this.CONCEAL_MAX; i++) {
+      const src = (this.w - P + this.size) % this.size;
+      this.buf[this.w] = this.buf[src] * this.concealGain;
+      this.w = (this.w + 1) % this.size;
+      if (this.w === this.r) this.r = (this.r + 1) % this.size;
+      this.concealElapsed++;
+    }
+    this.concealGain *= 0.88; // ~ -1.1 dB per period
+  }
+
   process(_inputs, outputs) {
     const out = outputs[0] && outputs[0][0];
     if (!out) return true;
 
-    // Hard safety cap only for GROSS overruns (keeps latency bounded if something
-    // breaks). Normal drift is handled by the gentle rate-tracking below.
     const HARD = this.prime + 2400; // target + 300 ms
     if (this._avail() > HARD) { this.r = (this.r + (this._avail() - this.prime)) % this.size; this.trim++; }
 
-    // Report diagnostics ~ every 2 s.
     this.diagN += out.length;
     if (this.diagN >= sampleRate * 2) {
       this.diagN = 0;
-      this.port.postMessage({ diag: { under: this.under, trim: this.trim, avail: Math.round(this._avail() / 8) } }); // avail in ms
+      this.port.postMessage({ diag: { under: this.under, trim: this.trim, avail: Math.round(this._avail() / 8) } });
     }
 
     if (!this.playing) {
@@ -87,32 +141,35 @@ class SpkProcessor extends AudioWorkletProcessor {
       else { for (let n = 0; n < out.length; n++) out[n] = 0; return true; }
     }
 
-    // Drift compensation: hold the buffer near target by nudging read speed a hair.
     const err = (this._avail() - this.prime) / this.prime;
     const adj = Math.max(-0.005, Math.min(0.005, err * 0.04));
     const step = this.step * (1 + adj);
 
     for (let n = 0; n < out.length; n++) {
-      if (this._avail() > this.half + 1) {
-        // Band-limited interpolation at fractional position `phase` between buf[r]
-        // and buf[r+1], using `taps` samples of context around r.
-        let p = (this.phase * this.SUB) | 0; if (p >= this.SUB) p = this.SUB - 1;
-        const row = this.tbl[p];
-        let acc = 0;
-        for (let j = 0; j < this.taps; j++) {
-          const idx = (this.r - this.half + 1 + j + this.size) % this.size;
-          acc += this.buf[idx] * row[j];
+      if (this._avail() <= this.half + 1) {
+        // Buffer starved. Conceal (smooth) rather than hard-mute, unless the outage
+        // is sustained — then fall back to silence + re-prime.
+        if (this.concealElapsed < this.CONCEAL_MAX) {
+          this._conceal();
+          if (this._avail() <= this.half + 1) { out[n] = 0; continue; } // safety
+          n--; continue; // retry this output sample now that we have source audio
         }
-        out[n] = acc;
-        this.phase += step;
-        while (this.phase >= 1) { this.phase -= 1; this.r = (this.r + 1) % this.size; }
-        if (++this.stable > sampleRate * 8) { this.stable = 0; if (this.prime > this.FLOOR) this.prime -= 80; }
-      } else {
         for (let m = n; m < out.length; m++) out[m] = 0;
-        this.playing = false; this.stable = 0; this.under++;
+        this.playing = false; this.stable = 0;
         this.prime = Math.min(this.CEIL, this.prime + 240);
         break;
       }
+      let p = (this.phase * this.SUB) | 0; if (p >= this.SUB) p = this.SUB - 1;
+      const row = this.tbl[p];
+      let acc = 0;
+      for (let j = 0; j < this.taps; j++) {
+        const idx = (this.r - this.half + 1 + j + this.size) % this.size;
+        acc += this.buf[idx] * row[j];
+      }
+      out[n] = acc;
+      this.phase += step;
+      while (this.phase >= 1) { this.phase -= 1; this.r = (this.r + 1) % this.size; }
+      if (++this.stable > sampleRate * 8) { this.stable = 0; if (this.prime > this.FLOOR) this.prime -= 80; }
     }
     return true;
   }
