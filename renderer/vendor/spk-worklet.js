@@ -41,8 +41,10 @@ class SpkProcessor extends AudioWorkletProcessor {
     this.w = 0; this.r = 0; this.phase = 0;
 
     // Band-limited upsample kernel (8k -> context rate). fc = 0.5 = the 8k input
-    // Nyquist (4 kHz); 16 taps over 512 fractional phases = high quality, trivial CPU.
-    this.SUB = 512; this.taps = 16; this.half = this.taps / 2;
+    // Nyquist (4 kHz). 48 taps keeps the passband FLAT across the whole telephony
+    // band (to ~3.6 kHz): a shorter filter rolled off the top of the voice (−0.9 dB
+    // at 3.4 kHz, −1.9 at 3.6 kHz), which dulled consonant clarity. CPU is trivial.
+    this.SUB = 512; this.taps = 48; this.half = this.taps / 2;
     this.tbl = _buildKernel(0.5, this.taps, this.SUB);
 
     this.FLOOR = 800;   // 100 ms @ 8k — minimum target cushion (matches jbmaxsize=100)
