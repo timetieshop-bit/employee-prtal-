@@ -578,6 +578,7 @@
       <div class="inb-head-actions">
         <button id="inb-power" class="inb-switch" title="Turn phone on/off" aria-label="Phone power"><span class="inb-switch-txt">OFF</span><span class="inb-switch-knob"></span></button>
         <button id="inb-recent-btn" class="inb-ic" title="Recent calls">🕑</button>
+        <button id="inb-note-btn" class="inb-ic" title="Call notes (sent to the agent on transfer)">📝</button>
         <button id="inb-settings-btn" class="inb-ic" title="Mic &amp; noise settings" hidden>⚙</button>
         <button id="inb-collapse" class="inb-ic" title="Minimize">–</button>
         <button id="inb-close" class="inb-ic" title="Close (your call keeps running)">✕</button>
@@ -659,6 +660,44 @@
       </div>
     </div>
   </aside>
+
+  <!-- Per-call notepad, docked BESIDE the phone (follows it when dragged). Rich-text
+       notes that travel with a transfer (sent to the receiving agent) and clear on hangup. -->
+  <div id="inb-note" class="inb-note" hidden>
+    <div class="inb-note-head">
+      <span class="inb-note-title">📝 Call notes</span>
+      <span id="inb-note-hint" class="inb-note-hint"></span>
+      <button id="inb-note-close" class="inb-note-x" title="Close">✕</button>
+    </div>
+    <div class="inb-note-bar">
+      <button class="inb-note-fmt" data-cmd="bold" title="Bold"><b>B</b></button>
+      <button class="inb-note-fmt" data-cmd="italic" title="Italic"><i>I</i></button>
+      <button class="inb-note-fmt" data-cmd="underline" title="Underline"><u>U</u></button>
+      <button class="inb-note-fmt" data-cmd="insertUnorderedList" title="Bulleted list">• List</button>
+      <button class="inb-note-fmt" data-cmd="insertOrderedList" title="Numbered list">1. List</button>
+      <span class="inb-note-sp"></span>
+      <button id="inb-note-clear" class="inb-note-x" title="Clear notes">Clear</button>
+    </div>
+    <div id="inb-note-body" class="inb-note-body" contenteditable="true" spellcheck="true" data-ph="Notes for this call…  (sent to the agent if you transfer)"></div>
+  </div>
+  <style>
+    .inb-note{position:fixed;z-index:60;display:flex;flex-direction:column;width:300px;background:#fffdf7;border:1px solid rgba(0,0,0,.14);border-radius:14px;box-shadow:0 18px 50px rgba(0,0,0,.28);overflow:hidden;font-family:inherit;}
+    .inb-note[hidden]{display:none;}
+    .inb-note-head{display:flex;align-items:center;gap:8px;padding:9px 12px;background:#fef3c7;border-bottom:1px solid rgba(0,0,0,.08);}
+    .inb-note-title{font-weight:700;font-size:13px;color:#7c5e10;white-space:nowrap;}
+    .inb-note-hint{font-size:11px;color:#16a34a;flex:1;}
+    .inb-note-x{border:0;background:transparent;font-size:12px;cursor:pointer;color:#8a7320;border-radius:6px;padding:2px 7px;}
+    .inb-note-x:hover{background:rgba(0,0,0,.08);}
+    .inb-note-bar{display:flex;align-items:center;gap:5px;padding:6px 10px;border-bottom:1px solid rgba(0,0,0,.06);background:#fffdf7;flex-wrap:wrap;}
+    .inb-note-fmt{border:1px solid rgba(0,0,0,.16);background:#fff;border-radius:6px;min-width:26px;padding:2px 7px;font-size:12px;cursor:pointer;color:#333;}
+    .inb-note-fmt:hover{background:#f1f3f6;}
+    .inb-note-sp{flex:1;}
+    .inb-note-body{min-height:120px;height:240px;max-height:70vh;overflow:auto;resize:vertical;padding:10px 12px;font-size:13px;line-height:1.55;outline:none;color:#1b2026;background:#fff;}
+    .inb-note-body:empty:before{content:attr(data-ph);color:#9aa3ad;}
+    .inb-note-body ul,.inb-note-body ol{margin:4px 0 4px 22px;padding:0;}
+    .inb-note-body:focus{box-shadow:inset 0 0 0 2px rgba(22,163,74,.22);}
+    #inb-note-btn.on{background:#fef3c7;}
+  </style>
 
   <!-- ADMIN: live agent supervision (list of online agents) -->
   <aside id="sv-panel" class="sv-panel" hidden>

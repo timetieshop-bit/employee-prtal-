@@ -1312,6 +1312,10 @@ ipcMain.handle('acd:view', async () => { try { return await apiCall('acd_agent.p
 ipcMain.handle('acd:set', async (_e, action, reason) => { try { return await apiCall('acd_agent.php', 'POST', { action, reason: reason || '' }); } catch (_) { return { ok: false }; } });
 ipcMain.handle('acd:log', async (_e, msg, level) => { try { return await apiCall('acd_agent.php', 'POST', { action: 'log', msg: String(msg || ''), level: level || 'info' }); } catch (_) { return { ok: false }; } });
 ipcMain.handle('acd:diag', async (_e, diag) => { try { return await apiCall('acd_agent.php', 'POST', { action: 'audiohealth', diag: diag || {} }); } catch (_) { return { ok: false }; } });
+// Per-call notepad transfer: store the sender's notes for the target agent, and let
+// the receiving agent fetch (and consume) them when their transferred call connects.
+ipcMain.handle('xfer:notePut', async (_e, { to, note }) => { try { return await apiCall('acd_agent.php', 'POST', { action: 'xfer_note_put', to_user: to, note: String(note || '') }); } catch (_) { return { ok: false }; } });
+ipcMain.handle('xfer:noteGet', async () => { try { return await apiCall('acd_agent.php', 'POST', { action: 'xfer_note_get' }); } catch (_) { return { ok: false }; } });
 
 // Renderer asks for the current sheet list (names + ids only, no URLs).
 ipcMain.on('sheets:get', (e) => { e.returnValue = currentSheets; });
@@ -1675,6 +1679,7 @@ ipcMain.handle('exit:do', async (_e, { mode }) => {
   }
   // close
   allowClose = true;
+  await takeAgentOffline();   // de-register the phones first → agent drops to Offline immediately
   await reportClose();
   await clearWinClipboard(); // wipe clipboard + Win+V history before leaving
   if (mainWindow) mainWindow.destroy();
@@ -1716,21 +1721,28 @@ async function reportClose() {
   try { await apiCall('event.php', 'POST', { type: 'app_closed' }); } catch (e) {}
 }
 
+// Take the agent offline on exit so they don't linger as "active" on the inbound
+// wallboard. Called from BOTH the exit gate (exit:do — the real close path) and
+// before-quit (any other quit path); the once-flag makes it run a single time.
+// De-registering the ACD phone makes the server mark the agent offline immediately
+// (it handles REGISTER expires=0 by deleting the agent + posting registered=0).
+let agentOfflined = false;
+async function takeAgentOffline() {
+  if (agentOfflined) return;
+  agentOfflined = true;
+  try { if (inboundPhone) inboundPhone.stop(); } catch (_) {}
+  try { if (nativePhone) nativePhone.stop(); } catch (_) {}
+  try { await apiCall('acd_agent.php', 'POST', { action: 'pause', reason: 'app closed' }); } catch (_) {}
+  await new Promise((r) => setTimeout(r, 350)); // let the SIP de-register flush before the socket closes
+  inboundPhone = null; nativePhone = null;
+}
+
 app.on('before-quit', async (e) => {
   if (!reportedClose && currentToken) {
     e.preventDefault();
-    // Take the agent offline on quit so they don't linger as "active" on the
-    // inbound wallboard. De-registering the ACD phone flips the server-side
-    // registration to 0 (→ status offline); we also mark presence paused for an
-    // immediate "not taking calls" state in case the de-register is slow to sync,
-    // and stop the outbound phone. Same cleanup a normal power-off does.
-    try { if (inboundPhone) inboundPhone.stop(); } catch (_) {}
-    try { if (nativePhone) nativePhone.stop(); } catch (_) {}
-    try { await apiCall('acd_agent.php', 'POST', { action: 'pause', reason: 'app closed' }); } catch (_) {}
+    await takeAgentOffline();   // fallback for quit paths that don't go through the exit gate
     await reportClose();
     await clearWinClipboard(); // safety net for any other quit path
-    await new Promise((r) => setTimeout(r, 350)); // let the SIP de-register packet flush before exit
-    inboundPhone = null; nativePhone = null;
     app.quit();
   }
 });

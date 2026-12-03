@@ -58,6 +58,11 @@ contextBridge.exposeInMainWorld('portal', {
   // broadcasts it to the embedded-browser pages so their mic (getUserMedia) is gated too.
   ncSet: (on, thr) => { try { ipcRenderer.send('nc:set', { on: !!on, thr: thr | 0 }); } catch (_) {} },
 
+  // Per-call notepad: hand the notes to the agent a call is transferred to, and pick
+  // up any notes handed to this agent when a transferred call connects.
+  xferNotePut: (toUid, note) => ipcRenderer.invoke('xfer:notePut', { to: toUid, note }),
+  xferNoteGet: () => ipcRenderer.invoke('xfer:noteGet'),
+
   // Inbound phone native leg (registers to the queue service, handles the call).
   inboundStart: (cfg) => ipcRenderer.invoke('inbound:start', cfg),
   inboundAnswer: () => ipcRenderer.invoke('inbound:answer'),

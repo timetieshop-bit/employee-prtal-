@@ -384,6 +384,7 @@
     callStart = Date.now() - (startSecs || 0) * 1000;
     startCallTimer();
     setPillOnCall(true);
+    noteOnCallStart(); // blank for a fresh call, or load notes handed over by a transfer
   }
   function hideOnCall() {
     onCall = null; stopCallTimer(); endedAt = Date.now();
@@ -391,6 +392,7 @@
     panel.classList.remove('oncall');
     holdOn = muteOn = false; paintToggles();
     setPillOnCall(false);
+    noteOnCallEnd(); // per-call notes are cleared when the call ends
   }
   // Fully end the call on the phone side (recent entry, audio, captions, UI).
   // Safe to call more than once; subsequent calls no-op.
@@ -471,8 +473,85 @@
   });
   $('inb-xfer-list').addEventListener('click', (e) => {
     const b = e.target.closest('.inb-xfer-t'); if (!b) return;
-    log('transfer → user ' + b.dataset.uid); bridge('inboundTransfer', Number(b.dataset.uid)); $('inb-xfer-list').hidden = true;
+    const uid = Number(b.dataset.uid);
+    log('transfer → user ' + uid);
+    // Hand the current call notes to the agent receiving the call, then clear them
+    // on this side immediately (per-call notes don't linger after a transfer).
+    try { const n = noteGet(); if (n && n.replace(/<[^>]*>/g, '').trim() && P.xferNotePut) P.xferNotePut(uid, n); } catch (_) {}
+    bridge('inboundTransfer', uid);
+    noteClearAndReset();
+    $('inb-xfer-list').hidden = true;
   });
+
+  // ---- per-call notepad (floating panel docked beside the phone) ----
+  const noteEl = $('inb-note'), noteBody = $('inb-note-body'), noteBtn = $('inb-note-btn');
+  let notePosTimer = null, noteFetched = false, noteClip = '';
+  function noteSanitize(html) {
+    const t = document.createElement('div'); t.innerHTML = String(html || '');
+    t.querySelectorAll('script,style,iframe,object,embed,link,meta,img').forEach((n) => n.remove());
+    t.querySelectorAll('*').forEach((el) => {
+      Array.prototype.slice.call(el.attributes).forEach((a) => {
+        const n = a.name.toLowerCase();
+        if (n.indexOf('on') === 0 || n === 'style' || n === 'class' || n === 'id' || n === 'src' || (n === 'href' && /javascript:/i.test(a.value))) el.removeAttribute(a.name);
+      });
+    });
+    return t.innerHTML;
+  }
+  function noteGet() { return noteBody ? noteSanitize(noteBody.innerHTML) : ''; }
+  function noteSet(html) { if (noteBody) noteBody.innerHTML = noteSanitize(html); }
+  function noteClearAndReset() { if (noteBody) noteBody.innerHTML = ''; }
+  function noteHint(txt) { const h = $('inb-note-hint'); if (h) h.textContent = txt || ''; }
+  function notePosition() {
+    if (!noteEl || noteEl.hidden) return;
+    const p = $('inbound-panel'); if (!p || p.hidden) return;
+    const r = p.getBoundingClientRect(); const w = noteEl.offsetWidth || 300;
+    let left = r.left - w - 12;
+    if (left < 6) left = Math.min(window.innerWidth - w - 6, r.right + 12); // no room on the left → dock on the right
+    noteEl.style.left = Math.max(6, left) + 'px';
+    noteEl.style.top = Math.max(6, r.top) + 'px';
+  }
+  function noteOpen(show) {
+    if (!noteEl) return;
+    const willShow = (show === undefined) ? noteEl.hidden : !!show;
+    noteEl.hidden = !willShow;
+    if (noteBtn) noteBtn.classList.toggle('on', willShow);
+    if (willShow) { notePosition(); if (!notePosTimer) notePosTimer = setInterval(notePosition, 120); if (noteBody) noteBody.focus(); }
+    else if (notePosTimer) { clearInterval(notePosTimer); notePosTimer = null; }
+  }
+  function noteOnCallStart() {
+    if (noteFetched) return; noteFetched = true;      // run once per call
+    noteClearAndReset(); noteHint('');
+    try {
+      if (P.xferNoteGet) P.xferNoteGet().then((r) => {
+        if (r && r.ok && r.note && r.note.trim()) { noteSet(r.note); noteOpen(true); noteHint('from transfer'); }
+      }).catch(() => {});
+    } catch (_) {}
+  }
+  function noteOnCallEnd() { noteClearAndReset(); noteHint(''); noteFetched = false; }
+
+  if (noteBtn) noteBtn.addEventListener('click', () => noteOpen());
+  if ($('inb-note-close')) $('inb-note-close').addEventListener('click', () => noteOpen(false));
+  if ($('inb-note-clear')) $('inb-note-clear').addEventListener('click', () => { noteClearAndReset(); noteBody && noteBody.focus(); });
+  document.querySelectorAll('#inb-note .inb-note-fmt[data-cmd]').forEach((b) => {
+    b.addEventListener('mousedown', (e) => e.preventDefault()); // keep the text selection when clicking a format button
+    b.addEventListener('click', () => { try { document.execCommand(b.dataset.cmd, false, null); } catch (_) {} noteBody && noteBody.focus(); });
+  });
+  window.addEventListener('resize', notePosition);
+  // Rich copy/paste INSIDE the app: keep the formatted HTML in a renderer-held buffer
+  // (never touches the OS clipboard, so it stays inside the portal) and restore it on
+  // paste, so a formatted chunk pastes back with its exact formatting.
+  if (noteBody) {
+    const capture = () => { try { const sel = window.getSelection(); if (!sel || sel.isCollapsed) return; const d = document.createElement('div'); d.appendChild(sel.getRangeAt(0).cloneContents()); noteClip = noteSanitize(d.innerHTML); } catch (_) {} };
+    noteBody.addEventListener('copy', capture);
+    noteBody.addEventListener('cut', capture);
+    noteBody.addEventListener('paste', (e) => {
+      try {
+        const osHtml = e.clipboardData && e.clipboardData.getData('text/html');
+        const html = osHtml || noteClip;
+        if (html) { e.preventDefault(); document.execCommand('insertHTML', false, noteSanitize(html)); }
+      } catch (_) {}
+    });
+  }
 
   // ---- copy (active call + recents) ----
   function doCopy(text) {
