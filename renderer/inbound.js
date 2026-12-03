@@ -245,6 +245,7 @@
       let nx = Math.max(4, Math.min(window.innerWidth - 80, ox + (e.clientX - sx)));
       let ny = Math.max(4, Math.min(window.innerHeight - 60, oy + (e.clientY - sy)));
       panel.style.left = nx + 'px'; panel.style.top = ny + 'px';
+      try { notePosition(); } catch (_) {} // keep the notes panel stuck to the phone
     });
     window.addEventListener('mouseup', () => { dragging = false; });
   })();
@@ -471,16 +472,20 @@
       : '<div class="inb-muted" style="padding:6px 8px">No available agents.</div>';
     list.hidden = false;
   });
-  $('inb-xfer-list').addEventListener('click', (e) => {
+  $('inb-xfer-list').addEventListener('click', async (e) => {
     const b = e.target.closest('.inb-xfer-t'); if (!b) return;
     const uid = Number(b.dataset.uid);
     log('transfer → user ' + uid);
-    // Hand the current call notes to the agent receiving the call, then clear them
-    // on this side immediately (per-call notes don't linger after a transfer).
-    try { const n = noteGet(); if (n && n.replace(/<[^>]*>/g, '').trim() && P.xferNotePut) P.xferNotePut(uid, n); } catch (_) {}
+    $('inb-xfer-list').hidden = true;
+    // Hand the current call notes to the receiving agent FIRST and wait for the server
+    // to store them, so they're ready the instant that agent's call rings. Only then
+    // transfer, and clear our side immediately (per-call notes don't linger).
+    try {
+      const n = noteGet();
+      if (n && n.replace(/<[^>]*>/g, '').trim() && P.xferNotePut) await P.xferNotePut(uid, n);
+    } catch (_) {}
     bridge('inboundTransfer', uid);
     noteClearAndReset();
-    $('inb-xfer-list').hidden = true;
   });
 
   // ---- per-call notepad (floating panel docked beside the phone) ----
@@ -505,10 +510,17 @@
     if (!noteEl || noteEl.hidden) return;
     const p = $('inbound-panel'); if (!p || p.hidden) return;
     const r = p.getBoundingClientRect(); const w = noteEl.offsetWidth || 300;
-    let left = r.left - w - 12;
-    if (left < 6) left = Math.min(window.innerWidth - w - 6, r.right + 12); // no room on the left → dock on the right
+    // Dock FLUSH against the phone (no gap) so the two read as one attached unit.
+    // Prefer the left side; flip to the right only when there's no room on the left.
+    let left = r.left - w, side = 'left';
+    if (left < 6) { left = r.right; side = 'right'; }
+    if (left + w > window.innerWidth - 2) { left = Math.max(6, r.left - w); side = 'left'; }
+    noteEl.classList.toggle('dock-left', side === 'left');
+    noteEl.classList.toggle('dock-right', side === 'right');
     noteEl.style.left = Math.max(6, left) + 'px';
-    noteEl.style.top = Math.max(6, r.top) + 'px';
+    // Share the phone's bottom edge so it sits attached, not floating off on its own.
+    const h = noteEl.offsetHeight || 300;
+    noteEl.style.top = Math.max(6, r.bottom - h) + 'px';
   }
   function noteOpen(show) {
     if (!noteEl) return;
@@ -521,11 +533,23 @@
   function noteOnCallStart() {
     if (noteFetched) return; noteFetched = true;      // run once per call
     noteClearAndReset(); noteHint('');
-    try {
-      if (P.xferNoteGet) P.xferNoteGet().then((r) => {
-        if (r && r.ok && r.note && r.note.trim()) { noteSet(r.note); noteOpen(true); noteHint('from transfer'); }
-      }).catch(() => {});
-    } catch (_) {}
+    if (!P.xferNoteGet) return;
+    // A handed-over note may land a beat after this call connects (and the server
+    // read is one-shot, so empty early reads cost nothing). Poll briefly until the
+    // note shows up, then stop — and never clobber notes this agent has started typing.
+    let tries = 0;
+    const tryFetch = () => {
+      if (!onCall || !noteFetched) return;             // call ended → stop
+      if (noteBody && noteBody.textContent.trim()) return; // agent already typed → leave it
+      tries++;
+      P.xferNoteGet().then((r) => {
+        if (r && r.ok && r.note && r.note.trim()) {
+          noteSet(r.note); noteOpen(true); noteHint('from transfer'); return;
+        }
+        if (tries < 6 && onCall) setTimeout(tryFetch, 500);
+      }).catch(() => { if (tries < 6 && onCall) setTimeout(tryFetch, 500); });
+    };
+    tryFetch();
   }
   function noteOnCallEnd() { noteClearAndReset(); noteHint(''); noteFetched = false; }
 
