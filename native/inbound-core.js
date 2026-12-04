@@ -61,6 +61,10 @@ class Rtp {
     this.plcLen = 0;
     this.concealRun = 0;
     this.plcHadLoss = false;
+    // Receive-side timing diagnostics: how evenly RTP arrives from the server (network
+    // jitter on the server→agent leg) and how many packets were lost/too-late. Emitted
+    // every ~10 s via onStat so we can tell network jitter apart from local stalls.
+    this.statAt = 0; this.lastArr = 0; this.jMax = 0; this.jSum = 0; this.jN = 0; this.rxCount = 0; this.lostCount = 0; this.onStat = null;
   }
   open(cb) {
     this.sock = dgram.createSocket('udp4'); this.sock.on('error', () => {});
@@ -104,6 +108,16 @@ class Rtp {
     if (rinfo && rinfo.address && (this.remoteIp !== rinfo.address || this.remotePort !== rinfo.port)) { this.remoteIp = rinfo.address; this.remotePort = rinfo.port; }
     const pt = buf[1] & 0x7f;
     if (pt !== 0 && pt !== 8) return;                 // only G.711 media (skip DTMF/telephone-event etc.)
+    // Network-jitter measurement: deviation of each packet's arrival from the ideal
+    // 20 ms cadence. A large jitterMax (big gaps/bursts) is what starves playback.
+    const _now = Date.now();
+    if (this.lastArr) { const dev = Math.abs((_now - this.lastArr) - 20); if (dev > this.jMax) this.jMax = dev; this.jSum += dev; this.jN++; }
+    this.lastArr = _now; this.rxCount++;
+    if (!this.statAt) this.statAt = _now;
+    if (_now - this.statAt >= 10000) {
+      if (this.onStat && this.jN) this.onStat({ jitterAvg: Math.round(this.jSum / this.jN), jitterMax: Math.round(this.jMax), pkts: this.rxCount, lost: this.lostCount });
+      this.statAt = _now; this.jMax = 0; this.jSum = 0; this.jN = 0; this.rxCount = 0; this.lostCount = 0;
+    }
     const seq = buf.readUInt16BE(2);
     const pl = Buffer.from(buf.subarray(12));         // copy: Node reuses the socket buffer after this returns
     if (this.rxNext < 0) this.rxNext = seq;           // first packet seen → start playout here
@@ -127,6 +141,7 @@ class Rtp {
       // behind the gap, it's genuinely lost (or too late to use) — reconstruct it
       // with PLC and move on so a single loss can't stall or gap the stream.
       if (this.rxMap.size > this.RX_WIN) {
+        this.lostCount++;                 // a packet was genuinely lost/too-late → PLC filled it
         if (this.onPcm) this.onPcm(this._conceal());
         this.rxNext = (this.rxNext + 1) & 0xffff;
         continue;
@@ -437,6 +452,7 @@ class InboundPhone extends EventEmitter {
     rtp.open(() => {
       rtp.setRemote(c.offer.ip, c.offer.port, c.offer.payload);
       rtp.onPcm = (pcm) => this.emit('audio', pcm);
+      rtp.onStat = (s) => this.emit('netstat', s); // periodic network-jitter report
       c.rtp = rtp; c.answered = true;
       const pt = c.offer.payload === 8 ? 8 : 0;
       const map = pt === 8 ? 'a=rtpmap:8 PCMA/8000' : 'a=rtpmap:0 PCMU/8000';

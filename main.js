@@ -1552,6 +1552,9 @@ ipcMain.handle('inbound:start', (_e, cfg) => {
       // while SAB mode is on, so there's no double-play).
       nativeSend('inbound:audio', Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength));
     });
+    // Network-jitter report from the RTP receiver → ACD logs, to see the server→agent
+    // leg's timing (jitterMax/lost) alongside the playout glitches.
+    inboundPhone.on('netstat', (s) => { try { apiCall('acd_agent.php', 'POST', { action: 'log', msg: 'netstat: jitterAvg=' + s.jitterAvg + 'ms jitterMax=' + s.jitterMax + 'ms pkts=' + s.pkts + ' lost=' + s.lost, level: 'info' }); } catch (_) {} });
     inboundPhone.start();
     return { ok: true };
   } catch (e) { return { ok: false, error: String(e && e.message || e) }; }
@@ -1566,6 +1569,16 @@ ipcMain.handle('inbound:stop', () => { if (inboundPhone) { try { inboundPhone.st
 // The renderer tells us whether its shared-memory audio pipeline is live, so we route
 // call audio down the dedicated port (off the renderer main thread) instead of IPC.
 ipcMain.handle('inbound:useSab', (_e, on) => { inbAudioSab = !!on; return { ok: true }; });
+
+// Main-process event-loop lag monitor (diagnostic). If this 1 s tick fires late, the
+// Node main loop was blocked — which stalls RTP receive/decode and the audio feed to
+// the worker, starving playback even with the SAB pipeline active. Only logs real
+// stalls (>60 ms), so it's quiet when healthy. Tells local-stall apart from net jitter.
+let _mainLoopLast = Date.now();
+setInterval(() => {
+  const now = Date.now(); const lag = now - _mainLoopLast - 1000; _mainLoopLast = now;
+  if (lag > 60) { try { apiCall('acd_agent.php', 'POST', { action: 'log', msg: 'mainloop lag: ' + Math.round(lag) + 'ms', level: 'warn' }); } catch (_) {} }
+}, 1000);
 ipcMain.on('inbound:mic', (_e, buf) => {
   if (!inboundPhone) return;
   try { const b = Buffer.isBuffer(buf) ? buf : Buffer.from(buf); inboundPhone.writeMic(new Int16Array(b.buffer, b.byteOffset, b.byteLength / 2)); } catch (_) {}
