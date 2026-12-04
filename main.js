@@ -1,4 +1,4 @@
-const { app, BrowserWindow, session, ipcMain, Menu, clipboard, desktopCapturer, webContents } = require('electron');
+const { app, BrowserWindow, session, ipcMain, Menu, clipboard, desktopCapturer, webContents, MessageChannelMain } = require('electron');
 const path = require('path');
 const { exec, execFile } = require('child_process');
 const crypto = require('crypto');
@@ -1164,6 +1164,22 @@ app.whenReady().then(async () => {
     checkUpdatesAtLaunch();
   }
 
+  // Dedicated MessagePort for inbound call audio → renderer. Decoded frames can go
+  // down this port to a Web Worker (→ SharedArrayBuffer → speaker worklet) WITHOUT
+  // passing through the renderer main thread, which is what caused the intermittent
+  // playback distortion. Recreated on each page load; the renderer flips inbAudioSab
+  // on once its shared-memory pipeline is ready (otherwise we keep the IPC path).
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.on('did-finish-load', () => {
+      try {
+        inbAudioSab = false;
+        const { port1, port2 } = new MessageChannelMain();
+        inbAudioPort = port1; port1.start();
+        mainWindow.webContents.postMessage('inbound:audioport', null, [port2]);
+      } catch (_) { inbAudioPort = null; }
+    });
+  }
+
   // When the portal loses focus, wipe the OS clipboard so anything selected
   // inside it can't be carried into another app, and nothing staged in another
   // app is waiting to come in. Event-level blocking above already prevents
@@ -1507,6 +1523,8 @@ ipcMain.on('native:mic', (_e, buf) => {
 // ---- Inbound ACD phone (third phone): registers to our queue service and
 // receives/answers queued calls. Independent of Phone 1/2 so it can coexist.
 let inboundPhone = null;
+let inbAudioPort = null;   // MessagePort (main end) for off-main-thread call-audio delivery
+let inbAudioSab = false;   // true once the renderer's SharedArrayBuffer audio pipeline is live
 ipcMain.handle('inbound:start', (_e, cfg) => {
   try {
     if (!cfg || !cfg.serviceHost || !cfg.ext) return { ok: false };
@@ -1520,7 +1538,17 @@ ipcMain.handle('inbound:start', (_e, cfg) => {
     inboundPhone = new InboundPhone(cfg);
     ['registered', 'registerFailed', 'incoming', 'answered', 'ended', 'status', 'debug']
       .forEach((ev) => inboundPhone.on(ev, (arg) => nativeSend('inbound:event', Object.assign({ type: ev }, (arg && typeof arg === 'object') ? arg : { text: arg }))));
-    inboundPhone.on('audio', (pcm) => nativeSend('inbound:audio', Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength)));
+    inboundPhone.on('audio', (pcm) => {
+      // Off-main-thread playback path (when the renderer's SAB pipeline is live): send
+      // the frame down the dedicated port → Web Worker → SharedArrayBuffer → worklet.
+      if (inbAudioSab && inbAudioPort) {
+        try { const ab = pcm.buffer.slice(pcm.byteOffset, pcm.byteOffset + pcm.byteLength); inbAudioPort.postMessage(ab, [ab]); } catch (_) {}
+      }
+      // Always also deliver over IPC: it's the caption tap source, and the playback
+      // path whenever SAB isn't live (fallback — the renderer ignores it for playback
+      // while SAB mode is on, so there's no double-play).
+      nativeSend('inbound:audio', Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength));
+    });
     inboundPhone.start();
     return { ok: true };
   } catch (e) { return { ok: false, error: String(e && e.message || e) }; }
@@ -1532,6 +1560,9 @@ ipcMain.handle('inbound:hold', (_e, on) => { if (inboundPhone) inboundPhone.hold
 ipcMain.handle('inbound:mute', (_e, on) => { if (inboundPhone) inboundPhone.mute(!!on); return { ok: true }; });
 ipcMain.handle('inbound:transfer', (_e, uid) => { if (inboundPhone) inboundPhone.transfer(uid); return { ok: true }; });
 ipcMain.handle('inbound:stop', () => { if (inboundPhone) { try { inboundPhone.stop(); } catch (_) {} inboundPhone = null; } return { ok: true }; });
+// The renderer tells us whether its shared-memory audio pipeline is live, so we route
+// call audio down the dedicated port (off the renderer main thread) instead of IPC.
+ipcMain.handle('inbound:useSab', (_e, on) => { inbAudioSab = !!on; return { ok: true }; });
 ipcMain.on('inbound:mic', (_e, buf) => {
   if (!inboundPhone) return;
   try { const b = Buffer.isBuffer(buf) ? buf : Buffer.from(buf); inboundPhone.writeMic(new Int16Array(b.buffer, b.byteOffset, b.byteLength / 2)); } catch (_) {}

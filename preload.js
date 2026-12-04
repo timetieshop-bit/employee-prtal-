@@ -63,6 +63,10 @@ contextBridge.exposeInMainWorld('portal', {
   xferNotePut: (toUid, note) => ipcRenderer.invoke('xfer:notePut', { to: toUid, note }),
   xferNoteGet: () => ipcRenderer.invoke('xfer:noteGet'),
 
+  // Tell the main process the renderer's shared-memory (SAB) audio pipeline is live,
+  // so it routes inbound call audio down the dedicated port instead of IPC.
+  inboundAudioSab: (on) => ipcRenderer.invoke('inbound:useSab', !!on),
+
   // Inbound phone native leg (registers to the queue service, handles the call).
   inboundStart: (cfg) => ipcRenderer.invoke('inbound:start', cfg),
   inboundAnswer: () => ipcRenderer.invoke('inbound:answer'),
@@ -147,4 +151,12 @@ contextBridge.exposeInMainWorld('portal', {
   setWorkStatus: (status) => ipcRenderer.invoke('work:status', { status }),
   activity: () => ipcRenderer.invoke('group:activity'),
   groupActivity: () => ipcRenderer.invoke('group:activity'), // kept for compatibility
+});
+
+// Relay the dedicated inbound-audio MessagePort from the main process into the page's
+// main world. contextBridge can't carry a MessagePort, so we transfer it via
+// window.postMessage; the page hands it to a Web Worker that feeds the speaker worklet
+// through shared memory (keeping call audio off the renderer main thread).
+ipcRenderer.on('inbound:audioport', (e) => {
+  try { const port = e.ports && e.ports[0]; if (port) window.postMessage({ __inbAudioPort: true }, '*', [port]); } catch (_) {}
 });

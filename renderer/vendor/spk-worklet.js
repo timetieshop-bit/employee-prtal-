@@ -56,8 +56,23 @@ class SpkProcessor extends AudioWorkletProcessor {
     // Diagnostics: "gaps" = starvation events (now concealed), "trim" = overflow skips.
     this.under = 0; this.trim = 0; this.diagN = 0;
 
+    // Off-main-thread ingestion (Fix A): when handed a SharedArrayBuffer ring, pull
+    // frames straight from it on the audio thread instead of via port messages, so a
+    // busy renderer main thread can't starve playback.
+    this.sabMode = false; this.sabData = null; this.sabCtrl = null; this.sabMask = 0;
+
     this.port.onmessage = (e) => {
-      const d = e.data; // Int16Array @8k
+      const d = e.data;
+      if (d && d.sab) { // switch to shared-memory ingestion
+        this.sabCtrl = new Int32Array(d.sab, 0, 2);   // [writeCount, readCount]
+        this.sabData = new Int16Array(d.sab, 8, d.ring);
+        this.sabMask = d.ring - 1;
+        this.sabMode = true;
+        return;
+      }
+      if (d && d.sabOff) { this.sabMode = false; return; } // watchdog fell back → resume port ingestion
+      if (this.sabMode) return; // frames now arrive via the SAB ring, not the port
+      // d is an Int16Array @8k from here on.
       if (this.concealing) {
         // Real audio resumed mid-conceal: overlap-add the incoming onset onto a
         // short continuation of the concealed waveform, so there's no seam/click.
@@ -123,9 +138,42 @@ class SpkProcessor extends AudioWorkletProcessor {
     this.concealGain *= 0.88; // ~ -1.1 dB per period
   }
 
+  // Drain everything the feeder worker has written into the SharedArrayBuffer ring
+  // into our playout buffer. Runs on the audio thread each quantum, so it's immune to
+  // renderer-main-thread stalls. Mirrors the port path (incl. the conceal overlap-add
+  // on recovery) so timbre is identical to the postMessage mode.
+  _drainSab() {
+    const w = Atomics.load(this.sabCtrl, 0);
+    let r = Atomics.load(this.sabCtrl, 1);
+    let avail = w - r;
+    if (avail <= 0) return;
+    const data = this.sabData, mask = this.sabMask;
+    if (this.concealing) {
+      const P = this.concealP, olap = Math.min(this.OLA, avail);
+      for (let k = 0; k < olap; k++) {
+        let s = data[r & mask] / 32768;
+        const cont = this.buf[(this.w - P + k + this.size) % this.size] * this.concealGain;
+        const a = k / olap;
+        s = cont * (1 - a) + s * a;
+        this.buf[this.w] = s; this.w = (this.w + 1) % this.size;
+        if (this.w === this.r) this.r = (this.r + 1) % this.size;
+        r++; avail--;
+      }
+      this.concealing = false; this.concealGain = 1; this.concealElapsed = 0;
+    }
+    while (avail > 0) {
+      this.buf[this.w] = data[r & mask] / 32768;
+      this.w = (this.w + 1) % this.size;
+      if (this.w === this.r) this.r = (this.r + 1) % this.size; // overflow: drop oldest
+      r++; avail--;
+    }
+    Atomics.store(this.sabCtrl, 1, r);
+  }
+
   process(_inputs, outputs) {
     const out = outputs[0] && outputs[0][0];
     if (!out) return true;
+    if (this.sabMode && this.sabData) this._drainSab();
 
     const HARD = this.prime + 2400; // target + 300 ms
     if (this._avail() > HARD) { this.r = (this.r + (this._avail() - this.prime)) % this.size; this.trim++; }
@@ -133,7 +181,7 @@ class SpkProcessor extends AudioWorkletProcessor {
     this.diagN += out.length;
     if (this.diagN >= sampleRate * 2) {
       this.diagN = 0;
-      this.port.postMessage({ diag: { under: this.under, trim: this.trim, avail: Math.round(this._avail() / 8) } });
+      this.port.postMessage({ diag: { under: this.under, trim: this.trim, avail: Math.round(this._avail() / 8), mode: this.sabMode ? 'sab' : 'pm' } });
     }
 
     if (!this.playing) {
