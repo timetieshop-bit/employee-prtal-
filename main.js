@@ -30,6 +30,15 @@ app.commandLine.appendSwitch('force-webrtc-ip-handling-policy', 'disable_non_pro
 // window rendering so the monitoring capture always has real pixels.
 app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
 
+// Enable SharedArrayBuffer in the renderer. The portal loads over file:// (not a
+// cross-origin-isolated origin), so Chromium would otherwise gate SAB off. This
+// switch re-enables it WITHOUT requiring COOP/COEP cross-origin isolation — which
+// matters because isolation (COEP: require-corp) would block the embedded browser's
+// cross-origin resources and break agents' web pages. SAB lets us hand inbound call
+// audio to the speaker worklet through shared memory, off the busy renderer main
+// thread — the fix for the intermittent playback distortion.
+app.commandLine.appendSwitch('enable-features', 'SharedArrayBuffer');
+
 // Absolute path to the preload injected into every embedded-browser page.
 // Enforces clipboard isolation before any page script runs.
 const WEBVIEW_PRELOAD = path.join(__dirname, 'renderer', 'webview-preload.js');

@@ -42,6 +42,15 @@ window.InboundAudio = (function () {
       // resampler is clean on every machine (what softphones/Zoom do).
       ctx = new AudioContext();
       if (ctx.state === 'suspended') await ctx.resume();
+      // One-time environment probe (Fix A prerequisite check). Reports to the admin
+      // ACD logs whether SharedArrayBuffer is actually available in this build — the
+      // foundation for moving audio off the renderer main thread. No DevTools needed.
+      if (!window.__inbAudioProbed) {
+        window.__inbAudioProbed = true;
+        let sab = false; try { sab = (typeof SharedArrayBuffer === 'function') && !!new SharedArrayBuffer(8); } catch (_) { sab = false; }
+        let coi = false; try { coi = (self.crossOriginIsolated === true); } catch (_) {}
+        try { window.portal && window.portal.acdLog && window.portal.acdLog('audio-env: SAB=' + sab + ' COI=' + coi + ' ctxRate=' + ctx.sampleRate, 'info'); } catch (_) {}
+      }
       await ctx.audioWorklet.addModule('vendor/spk-worklet.js');
       await ctx.audioWorklet.addModule('vendor/mic-worklet.js');
       spkNode = new AudioWorkletNode(ctx, 'spk-8k', { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [1] });
