@@ -55,6 +55,7 @@ class SpkProcessor extends AudioWorkletProcessor {
 
     // Diagnostics: "gaps" = starvation events (now concealed), "trim" = overflow skips.
     this.under = 0; this.trim = 0; this.diagN = 0;
+    this.stretchN = 0; this.squeezeN = 0; // adaptive playout: pitch periods inserted / dropped
 
     // Off-main-thread ingestion (Fix A): when handed a SharedArrayBuffer ring, pull
     // frames straight from it on the audio thread instead of via port messages, so a
@@ -170,23 +171,67 @@ class SpkProcessor extends AudioWorkletProcessor {
     Atomics.store(this.sabCtrl, 1, r);
   }
 
+  // --- Adaptive playout (time-stretch), the smooth alternative to dropping/silencing ---
+  // EXPAND: append one real pitch period at the tail (full level) so the buffer gains
+  // ~T samples of cushion before it can run dry. The next real frame is overlap-added
+  // onto it (via the concealing flag) so the join is seamless — no gap, no fake audio.
+  _stretch() {
+    const T = this._pitch();
+    for (let i = 0; i < T; i++) {
+      const src = (this.w - T + this.size) % this.size;
+      this.buf[this.w] = this.buf[src];
+      this.w = (this.w + 1) % this.size;
+      if (this.w === this.r) this.r = (this.r + 1) % this.size;
+    }
+    this.concealP = T; this.concealing = true; this.concealGain = 1; this.concealElapsed = 0;
+    this.stretchN++;
+  }
+  // COMPRESS: drop one pitch period, easing the seam with a short overlap-add so
+  // removing ~T samples is inaudible. Keeps the buffer from growing (which otherwise
+  // forces a dropped chunk and rising latency).
+  _squeeze() {
+    const T = this._pitch(), W = Math.min(T, 64);
+    for (let i = 0; i < W; i++) {
+      const cur = (this.r + i) % this.size;
+      const tgt = (this.r + T + i) % this.size;
+      const a = i / W;
+      this.buf[tgt] = this.buf[cur] * (1 - a) + this.buf[tgt] * a;
+    }
+    this.r = (this.r + T) % this.size;
+    this.squeezeN++;
+  }
+
   process(_inputs, outputs) {
     const out = outputs[0] && outputs[0][0];
     if (!out) return true;
     if (this.sabMode && this.sabData) this._drainSab();
 
-    const HARD = this.prime + 2400; // target + 300 ms
+    // Last-resort overflow guard — should essentially never fire now that we compress
+    // smoothly below. Only a runaway buffer trips it.
+    const HARD = this.prime + 4000; // target + 500 ms
     if (this._avail() > HARD) { this.r = (this.r + (this._avail() - this.prime)) % this.size; this.trim++; }
 
     this.diagN += out.length;
     if (this.diagN >= sampleRate * 2) {
       this.diagN = 0;
-      this.port.postMessage({ diag: { under: this.under, trim: this.trim, avail: Math.round(this._avail() / 8), mode: this.sabMode ? 'sab' : 'pm' } });
+      this.port.postMessage({ diag: { under: this.under, trim: this.trim, stretch: this.stretchN, squeeze: this.squeezeN, avail: Math.round(this._avail() / 8), mode: this.sabMode ? 'sab' : 'pm' } });
     }
 
     if (!this.playing) {
       if (this._avail() >= this.prime) this.playing = true;
       else { for (let n = 0; n < out.length; n++) out[n] = 0; return true; }
+    }
+
+    // Keep the buffer centred on `prime`: insert/drop ONE pitch period (overlap-added,
+    // inaudible) when it drifts past the low/high marks, instead of letting it hit
+    // empty (silence) or overflow. This absorbs the pipeline's timing wobble + clock
+    // drift the way WebRTC's NetEQ does — the actual fix for the remaining glitches.
+    {
+      const lvl = this._avail();
+      const LOW = Math.max(240, (this.prime * 0.5) | 0);   // ~30 ms, or half the target
+      const HIGH = (this.prime * 1.6) | 0;
+      if (lvl > HIGH) this._squeeze();
+      else if (lvl < LOW && lvl > this.half + 8) this._stretch();
     }
 
     const err = (this._avail() - this.prime) / this.prime;

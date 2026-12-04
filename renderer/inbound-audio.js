@@ -209,6 +209,6 @@ window.InboundAudio = (function () {
     // audio sample rate (any rate is fine now — the worklets band-limit-resample
     // properly), plus underrun / hard-skip counts and current buffer depth. The
     // health signal to watch is underruns/skips, not the rate.
-    getDiag: () => ({ rate: (ctx || monCtx) ? (ctx || monCtx).sampleRate : 0, under: spkDiag ? spkDiag.under : 0, trim: spkDiag ? spkDiag.trim : 0, ms: spkDiag ? spkDiag.avail : 0, path: sabMode ? 'sab' : 'pm' }),
+    getDiag: () => ({ rate: (ctx || monCtx) ? (ctx || monCtx).sampleRate : 0, under: spkDiag ? spkDiag.under : 0, trim: spkDiag ? spkDiag.trim : 0, ms: spkDiag ? spkDiag.avail : 0, path: sabMode ? 'sab' : 'pm', stretch: spkDiag ? (spkDiag.stretch || 0) : 0, squeeze: spkDiag ? (spkDiag.squeeze || 0) : 0 }),
   };
 })();
