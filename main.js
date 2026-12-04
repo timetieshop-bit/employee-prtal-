@@ -1542,7 +1542,10 @@ ipcMain.handle('inbound:start', (_e, cfg) => {
       // Off-main-thread playback path (when the renderer's SAB pipeline is live): send
       // the frame down the dedicated port → Web Worker → SharedArrayBuffer → worklet.
       if (inbAudioSab && inbAudioPort) {
-        try { const ab = pcm.buffer.slice(pcm.byteOffset, pcm.byteOffset + pcm.byteLength); inbAudioPort.postMessage(ab, [ab]); } catch (_) {}
+        // NOTE: MessagePortMain.postMessage's transfer list accepts only MessagePortMain
+        // objects — passing the ArrayBuffer there throws, which silently dropped every
+        // frame and made the SAB pipeline stall. Send it as a (cloned) message instead.
+        try { inbAudioPort.postMessage(pcm.buffer.slice(pcm.byteOffset, pcm.byteOffset + pcm.byteLength)); } catch (_) {}
       }
       // Always also deliver over IPC: it's the caption tap source, and the playback
       // path whenever SAB isn't live (fallback — the renderer ignores it for playback

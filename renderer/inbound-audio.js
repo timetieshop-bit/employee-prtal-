@@ -20,7 +20,7 @@ window.InboundAudio = (function () {
   let inbPort = null;            // MessagePort from main (frame source), captured below
   let spkFeeder = null;          // the feeder Web Worker
   let sabBuf = null, sabCtrl = null, sabReady = null, sabMode = false;
-  let sabWatchFrames = 0, sabWatchLastWrite = 0; // watchdog: audio arriving via IPC but SAB not advancing → port chain dead → fall back
+  let sabWatchFrames = 0, sabWatchLastWrite = -1; // watchdog: audio arriving via IPC but SAB not advancing → port chain dead → fall back (-1 = baseline not yet primed)
   const SAB_RING = 16384;        // ring capacity in samples (power of two) ~2 s @ 8 kHz
 
   // The main process relays the dedicated audio port through the preload, which
@@ -72,7 +72,7 @@ window.InboundAudio = (function () {
           // dead; fall back to this postMessage path so the agent never hears silence.
           if (++sabWatchFrames >= 25) { // ~0.5 s
             const wc = sabCtrl ? Atomics.load(sabCtrl, 0) : 0;
-            if (wc === sabWatchLastWrite) {
+            if (sabWatchLastWrite >= 0 && wc === sabWatchLastWrite) { // only after a primed baseline, so startup isn't a false trip
               sabMode = false;
               try { spkNode && spkNode.port.postMessage({ sabOff: true }); } catch (_) {}
               try { window.portal && window.portal.inboundAudioSab && window.portal.inboundAudioSab(false); } catch (_) {}
