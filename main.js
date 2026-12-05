@@ -1121,9 +1121,13 @@ app.whenReady().then(async () => {
   // Electron token from the UA-reducing client-hint header for consistency.
   const CHROME_VER = process.versions.chrome || '126.0.0.0';
   const CH_MAJOR = String(CHROME_VER).split('.')[0] || '126';
+  // Modern Chrome/Edge FREEZE the UA string's minor.build.patch to 0 ("UA reduction").
+  // Reporting the real full build (e.g. 132.0.6834.83) is itself an anomaly bot walls
+  // flag, so reduce it to <major>.0.0.0 exactly like a real browser does.
+  const CH_REDUCED = `${CH_MAJOR}.0.0.0`;
   // Present as Microsoft Edge on Windows (same engine the user's WebView2 app
   // uses, which sites don't flag) — the Edg/ token + Edge client-hint brands.
-  const CLEAN_UA = `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${CHROME_VER} Safari/537.36 Edg/${CHROME_VER}`;
+  const CLEAN_UA = `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${CH_REDUCED} Safari/537.36 Edg/${CH_REDUCED}`;
   try { workSession.setUserAgent(CLEAN_UA); } catch (_) {}
   // Stop WebRTC from exposing the real IP behind the proxy (as the WebView2 app does).
   try { workSession.setWebRTCIPHandlingPolicy('disable_non_proxied_udp'); } catch (_) {}

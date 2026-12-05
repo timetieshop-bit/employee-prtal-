@@ -394,9 +394,15 @@ try { window.__EP_APP = true; window.__EMPLOYEE_PORTAL = true; } catch (_) {}
   let workletUrl = null;
   try { workletUrl = URL.createObjectURL(new Blob([workletSrc], { type: 'application/javascript' })); } catch (_) {}
 
-  const orig = md.getUserMedia.bind(md);
-  md.getUserMedia = async function (constraints) {
-    const stream = await orig(constraints);
+  // Install the wrapper on MediaDevices.prototype (NOT as an own property of the
+  // instance) and give it a native-looking name + toString, so this doesn't read as a
+  // tampered navigator to bot walls — which was tripping reCAPTCHA on ordinary
+  // searches. Falls back to a plain instance override if the prototype is locked.
+  const gumProto = (window.MediaDevices && MediaDevices.prototype) || Object.getPrototypeOf(md);
+  const origGUM = (gumProto && gumProto.getUserMedia) || md.getUserMedia;
+  if (typeof origGUM !== 'function') return;
+  const wrapped = async function getUserMedia(constraints) {
+    const stream = await origGUM.call(this || md, constraints);
     try {
       if (!nc.on || !(nc.thr > 0) || !constraints || !constraints.audio || !workletUrl) return stream;
       const aTracks = stream.getAudioTracks();
@@ -422,4 +428,11 @@ try { window.__EP_APP = true; window.__EMPLOYEE_PORTAL = true; } catch (_) {}
       return stream; // fail safe: the page always gets a working mic
     }
   };
+  // Make the wrapper indistinguishable from the native method.
+  try { Object.defineProperty(wrapped, 'toString', { value: () => 'function getUserMedia() { [native code] }', configurable: true, writable: true }); } catch (_) {}
+  try {
+    Object.defineProperty(gumProto, 'getUserMedia', { value: wrapped, writable: true, enumerable: false, configurable: true });
+  } catch (_) {
+    try { md.getUserMedia = wrapped; } catch (_) {}
+  }
 })();

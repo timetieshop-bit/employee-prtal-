@@ -39,9 +39,9 @@ class SpkProcessor extends AudioWorkletProcessor {
     this.SUB = 512; this.taps = 48; this.half = this.taps / 2;
     this.tbl = _buildKernel(0.5, this.taps, this.SUB);
 
-    this.FLOOR = 800;   // 100 ms @ 8k
-    this.CEIL  = 2800;  // 350 ms
-    this.prime = 880;   // 110 ms target cushion
+    this.FLOOR = 2000;  // 250 ms @ 8k — generous cushion to absorb the pipeline's IPC burstiness
+    this.CEIL  = 6400;  // 800 ms — let the buffer grow if a machine's feed is burstier
+    this.prime = 2400;  // 300 ms target cushion (the depth that minimised glitches in testing)
     this.playing = false;
     this.stable = 0;
 
@@ -228,8 +228,8 @@ class SpkProcessor extends AudioWorkletProcessor {
     // drift the way WebRTC's NetEQ does — the actual fix for the remaining glitches.
     {
       const lvl = this._avail();
-      const LOW = Math.max(240, (this.prime * 0.5) | 0);   // ~30 ms, or half the target
-      const HIGH = (this.prime * 1.6) | 0;
+      const LOW = (this.prime * 0.5) | 0;   // half the target → top up smoothly before it can run dry
+      const HIGH = (this.prime * 2.0) | 0;  // only trim genuinely excessive build-up; PRESERVE the cushion
       if (lvl > HIGH) this._squeeze();
       else if (lvl < LOW && lvl > this.half + 8) this._stretch();
     }
