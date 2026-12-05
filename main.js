@@ -454,8 +454,13 @@ function lockWebContents(wc) {
   // Lock any child popup window the same way as the main browser.
   wc.on('did-create-window', (childWin) => {
     try {
-      childWin.setContentProtection(true);
       childWin.setMenuBarVisibility(false);
+      // Protect the popup too — UNLESS it's a GPU-relax host (e.g. an Allstate chat
+      // popup), which needs the real GPU to pass anti-fraud. Re-checked on navigation.
+      const applyChildCP = (url) => { try { childWin.setContentProtection(!isGpuRelaxUrl(url || (childWin.webContents && childWin.webContents.getURL()) || '')); } catch (_) {} };
+      applyChildCP();
+      childWin.webContents.on('will-navigate', (_e2, url) => applyChildCP(url));
+      childWin.webContents.on('did-navigate', (_e2, url) => applyChildCP(url));
       lockWebContents(childWin.webContents);
     } catch (_) {}
   });
@@ -577,8 +582,14 @@ function createWindow() {
   // Once the embedded browser exists, lock it the same way as the chrome.
   mainWindow.webContents.on('did-attach-webview', (_e, guest) => {
     lockWebContents(guest);
-    // The window's content protection already blacks out the webview region
-    // in screen captures, so nothing extra is needed on the guest here.
+    // Track the embedded browser's domain so screenshot-protection can be relaxed on the
+    // few anti-fraud hosts that need the real GPU (e.g. Allstate), and restored the
+    // instant it navigates anywhere else. will-navigate fires before load (protection
+    // off before the page's anti-bot runs); did-navigate covers programmatic loads.
+    const onNav = (url) => { try { gpuSiteActive = isGpuRelaxUrl(url); applyContentProtection(); } catch (_) {} };
+    guest.on('will-navigate', (_e2, url) => onNav(url));
+    guest.on('did-navigate', (_e2, url) => onNav(url));
+    guest.on('did-navigate-in-page', (_e2, url, isMainFrame) => { if (isMainFrame) onNav(url); });
   });
 
   // If the renderer dies or hangs, reload it instead of leaving a dead/blank
@@ -867,16 +878,28 @@ const appliedWin = { contentProtection: null, kiosk: null, alwaysOnTop: null, mi
 let appliedBlocker = { on: null, interval: null };
 let appliedProxyKey = null;
 
+// Per-site screenshot-protection relaxation. A few anti-fraud sites (e.g. Allstate)
+// block the embedded browser because screenshot-protection forces software rendering
+// (a bot signal). For these hosts ONLY, we drop content protection so the real GPU is
+// used and the page reads as an ordinary browser. Protection stays ON everywhere else.
+const GPU_RELAX_HOSTS = ['allstate.com'];
+function isGpuRelaxUrl(u) {
+  try { const h = new URL(u).hostname.toLowerCase(); return GPU_RELAX_HOSTS.some((d) => h === d || h.endsWith('.' + d)); } catch (_) { return false; }
+}
+let gpuSiteActive = false;              // the embedded browser is currently on a relax host
+function wantContentProtection() { return (currentFeatures.contentProtection !== false) && !gpuSiteActive; }
+function applyContentProtection() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const cp = wantContentProtection();
+  if (appliedWin.contentProtection !== cp) { try { mainWindow.setContentProtection(cp); } catch (_) {} appliedWin.contentProtection = cp; }
+}
+
 // --- Apply server-controlled flags to the running app ----------------------
 function applyFeatures(feat) {
   if (feat && typeof feat === 'object') currentFeatures = { ...currentFeatures, ...feat };
 
   if (mainWindow && !mainWindow.isDestroyed()) {
-    const cp = currentFeatures.contentProtection !== false;
-    if (appliedWin.contentProtection !== cp) {
-      mainWindow.setContentProtection(cp);
-      appliedWin.contentProtection = cp;
-    }
+    applyContentProtection(); // honours both the server policy and the per-site GPU relax
 
     const kiosk = !!currentFeatures.kioskFullscreen;
     if (appliedWin.kiosk !== kiosk) {
