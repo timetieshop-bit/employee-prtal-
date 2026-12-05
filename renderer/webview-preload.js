@@ -27,14 +27,20 @@ try { window.__EP_APP = true; window.__EMPLOYEE_PORTAL = true; } catch (_) {}
       try { Object.defineProperty(obj, prop, { get: getter, configurable: true }); } catch (_) {}
     };
     const ua = navigator.userAgent || '';
-    const m = ua.match(/Chrome\/(\d+)\.(\d+)\.(\d+)\.(\d+)/);
-    const major = (m && m[1]) || (ua.match(/Chrome\/(\d+)/) || [])[1] || '126';
-    const fullVer = m ? `${m[1]}.${m[2]}.${m[3]}.${m[4]}` : `${major}.0.0.0`;
+    // The UA STRING is reduced (Chrome/<major>.0.0.0) like modern browsers, but the
+    // high-entropy client hints must still report the REAL full build — reporting the
+    // reduced "x.0.0.0" there is itself a tell. Pull the real build from the runtime.
+    let realFull = '';
+    try { realFull = (typeof process !== 'undefined' && process.versions && process.versions.chrome) || ''; } catch (_) {}
+    const major = (ua.match(/Chrome\/(\d+)/) || [])[1] || realFull.split('.')[0] || '126';
+    const fullVer = realFull || `${major}.0.0.0`;
 
-    // 1) navigator.webdriver = false (belt-and-suspenders with the Chromium switch)
-    def(Navigator.prototype, 'webdriver', () => false);
+    // navigator.webdriver is left NATIVE: the app disables Blink's AutomationControlled
+    // feature, so it already reports false through the real native getter. Redefining it
+    // here would swap that for a detectable JS getter — the exact "stealth automation"
+    // tell anti-fraud sensors (e.g. Allstate's) look for.
 
-    // 2) navigator.userAgentData aligned to Microsoft Edge on Windows (no "Electron")
+    // navigator.userAgentData aligned to Microsoft Edge on Windows (no "Electron")
     const brands = [
       { brand: 'Chromium', version: major },
       { brand: 'Microsoft Edge', version: major },
