@@ -415,15 +415,31 @@ function lockWebContents(wc) {
   //      window. Denying it makes window.open() return null and the submission
   //      silently fails (spinner flashes and dies). Allow it as a controlled
   //      child window on the SAME locked, proxied session so the post completes.
-  wc.setWindowOpenHandler(({ url }) => {
-    if (/^https?:\/\//i.test(url)) {
+  wc.setWindowOpenHandler((details) => {
+    const { url, disposition, features } = details;
+    const isHttp = /^https?:\/\//i.test(url);
+    // A GENUINE popup — window.open(url, name, "width=…,height=…") — comes through as a
+    // 'new-window' disposition or carries window features. Live-chat widgets, OAuth/SSO
+    // sign-in popups and "pay in a popup" flows depend on the RETURNED window reference
+    // and window.opener/postMessage, so denying it (window.open() → null) silently
+    // breaks them — this is what killed Allstate live chat. Allow those as a locked
+    // child window on the same proxied session: still fully inside the privacy
+    // container, just a window instead of a tab.
+    const isPopup = disposition === 'new-window' || (features && features.length > 0) || !isHttp;
+    if (isHttp && !isPopup) {
+      // Plain target=_blank / window.open(url) → keep the clean in-app tab experience.
       if (mainWindow) mainWindow.webContents.send('nav:external', url);
       return { action: 'deny' };
     }
+    // Honour the page's requested popup size when sane, else a sensible default.
+    const fw = features && /(?:^|[,;\s])width\s*=\s*(\d+)/i.exec(features);
+    const fh = features && /(?:^|[,;\s])height\s*=\s*(\d+)/i.exec(features);
+    const width = fw ? Math.min(1400, Math.max(300, +fw[1])) : 520;
+    const height = fh ? Math.min(1100, Math.max(300, +fh[1])) : 640;
     return {
       action: 'allow',
       overrideBrowserWindowOptions: {
-        width: 520, height: 640, minimizable: false, maximizable: false,
+        width, height, minimizable: false, maximizable: false,
         autoHideMenuBar: true, backgroundColor: '#ffffff',
         webPreferences: {
           partition: 'persist:work',   // same proxied session + permissions
