@@ -22,6 +22,13 @@ try { window.__EP_APP = true; window.__EMPLOYEE_PORTAL = true; } catch (_) {}
 // person is browsing — it removes a self-inflicted inconsistency.
 // ============================================================
 (() => {
+  // Fingerprint-fidelity shims — DISABLED (diagnostic). They were added to make Electron
+  // look like Chrome on general sites, but anti-fraud sensors (e.g. Allstate) flag the
+  // detectable spoofing itself — and those sites worked in our earliest builds, before
+  // these existed. Turning them off restores that minimal, un-tampered fingerprint. The
+  // clean UA (set in the main process) and the now-native navigator.webdriver remain.
+  const FIDELITY_SHIMS = false;
+  if (!FIDELITY_SHIMS) return;
   try {
     const def = (obj, prop, getter) => {
       try { Object.defineProperty(obj, prop, { get: getter, configurable: true }); } catch (_) {}
