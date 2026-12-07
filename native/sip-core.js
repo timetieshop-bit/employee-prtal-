@@ -151,6 +151,18 @@ class SipPhone extends EventEmitter {
     this._regConfirm = null;   // fast-retry timer for an unconfirmed refresh REGISTER
     this._refreshTries = 0;
     this.pendingAuth = {};  // last auth challenge per method
+    // Signalling transport: 'udp' (direct, default) or 'ws' (SIP tunnelled over a
+    // secure WebSocket to the VPS bridge, which relays it to the trunk). The ISP
+    // DPI-drops raw SIP but not HTTPS, so wss slips past — exactly how the inbound
+    // phone already works. RTP/media stays ALWAYS direct UDP (STUN); only the SIP
+    // signalling needs hiding, so audio is unaffected.
+    this.wsUrl = (cfg.wssUrl && /^wss?:\/\//i.test(cfg.wssUrl)) ? String(cfg.wssUrl).trim() : '';
+    this.wsMode = !!this.wsUrl;
+    this.ws = null; this._wsReconn = null; this._stopped = false;
+    // RFC 7118 pseudo-host for Via/Contact when tunnelling: there is no local SIP
+    // socket address to advertise, and the bridge relays the trunk's replies back
+    // down the same WebSocket.
+    this.wsHost = rnd(8) + '.invalid';
   }
 
   // ---------- transport ----------
@@ -170,6 +182,11 @@ class SipPhone extends EventEmitter {
     });
   }
   start() {
+    this._stopped = false;
+    // WS signalling mode: no local SIP UDP socket; connect the secure WebSocket to
+    // the bridge and register/ready on open. (Media still opens its own UDP+STUN
+    // socket per call in RtpSession, so audio is direct and unaffected.)
+    if (this.wsMode) { this._wsConnect(); return; }
     this.sock = dgram.createSocket('udp4');
     this._attachSip(this.sock);
     this.sock.on('error', (e) => this.emit('status', 'socket error: ' + e.message));
@@ -186,6 +203,33 @@ class SipPhone extends EventEmitter {
     // trunk honors rport so it replies to wherever we actually send from.
     try { this.sock.bind(); } catch (e) { this.emit('status', 'bind failed: ' + (e && e.message)); }
   }
+  // ---- secure WebSocket signalling transport (mirrors inbound-core) ----
+  // Carries SIP inside TLS/443 to the VPS bridge, which relays it to the trunk,
+  // so the ISP's SIP-DPI never sees it. Reconnects on drop and re-registers.
+  _wsConnect() {
+    if (this._stopped) return;
+    let WS;
+    try { WS = require('ws'); }
+    catch (e) { this.emit('status', 'ws module missing'); this.emit('registerFailed', 'ws module missing'); return; }
+    this.emit('status', 'connecting (wss) to ' + this.wsUrl + ' …');
+    let ws;
+    try { ws = new WS(this.wsUrl, 'sip', { handshakeTimeout: 12000, perMessageDeflate: false }); }
+    catch (e) { this._wsRetry(); return; }
+    this.ws = ws;
+    ws.on('open', () => { this.emit('status', 'wss connected'); this._ready(); });
+    ws.on('message', (data) => { try { this._onSip(data.toString('utf8')); } catch (_) {} });
+    ws.on('error', () => {}); // 'close' always follows; retry handled there
+    ws.on('close', () => {
+      this.ws = null; this.registered = false;
+      if (!this._stopped) this._wsRetry();
+    });
+  }
+  _wsRetry() {
+    if (this._stopped || this._wsReconn) return;
+    this.emit('status', 'wss link lost — reconnecting in 5s…');
+    this._wsReconn = setTimeout(() => { this._wsReconn = null; if (!this._stopped) this._wsConnect(); }, 5000);
+  }
+
   // Learn our public address via STUN (like eyeBeam's Topology tab), then go
   // ready / register. STUN failure is non-fatal — we fall back to the local IP.
   _discoverThenReady() {
@@ -264,18 +308,30 @@ class SipPhone extends EventEmitter {
   _clearRegConfirm() { if (this._regConfirm) { clearTimeout(this._regConfirm); this._regConfirm = null; } this._refreshTries = 0; }
   _send(msg) {
     try {
+      if (this.wsMode) {
+        if (this.ws && this.ws.readyState === 1 /* OPEN */) {
+          this.ws.send(msg);
+          this.emit('debug', '→ ' + msg.split('\r\n')[0] + '  (' + Buffer.byteLength(msg) + 'B → wss)');
+        } else {
+          this.emit('debug', '→ SEND SKIPPED (wss not open): ' + msg.split('\r\n')[0]);
+        }
+        return;
+      }
       this.sock.send(Buffer.from(msg, 'utf8'), this.cfg.port || 5060, this.cfg.server);
       this.emit('debug', '→ ' + msg.split('\r\n')[0] + '  (' + Buffer.byteLength(msg) + 'B → ' + this.cfg.server + ':' + (this.cfg.port || 5060) + ')');
     } catch (e) { this.emit('debug', '→ SEND FAILED: ' + (e && e.message)); }
   }
   stop() {
+    this._stopped = true;
     this.hangup();
     this._clearRegWatch();
     this._clearRegConfirm();
     if (this.regTimer) clearInterval(this.regTimer);
+    if (this._wsReconn) { clearTimeout(this._wsReconn); this._wsReconn = null; }
     // Only un-REGISTER if we actually registered (not in outbound-only mode).
     if (this.registered && this.cfg.register !== false) this._sendRegister(0); // unregister
-    setTimeout(() => { try { this.sock && this.sock.close(); } catch (_) {} }, 150);
+    if (this.wsMode) { setTimeout(() => { try { this.ws && this.ws.close(); } catch (_) {} this.ws = null; }, 150); }
+    else { setTimeout(() => { try { this.sock && this.sock.close(); } catch (_) {} }, 150); }
     this.registered = false;
   }
 
@@ -303,7 +359,12 @@ class SipPhone extends EventEmitter {
   // in the Via that doesn't match the real source looks like spoofing to a
   // NAT-aware switch (ConnexCS) and gets dropped; a private IP forces it to use
   // rport and reply to our actual source, which always reaches us.
-  _via(branch) { return `Via: SIP/2.0/UDP ${this.localIp}:${this.localPort};branch=z9hG4bK${branch};rport`; }
+  _via(branch) {
+    // WS mode: advertise the RFC 7118 pseudo-host over transport WS; the bridge
+    // relays the trunk's reply back down the socket, so there is no IP/port here.
+    if (this.wsMode) return `Via: SIP/2.0/WS ${this.wsHost};branch=z9hG4bK${branch};rport`;
+    return `Via: SIP/2.0/UDP ${this.localIp}:${this.localPort};branch=z9hG4bK${branch};rport`;
+  }
   // Build the dialog route set from a response's Record-Route headers. A UAC
   // takes them in REVERSE order (RFC 3261 §12.1.2). In-dialog ACK/BYE/INFO must
   // echo these as Route: headers or an SBC like ConnexCS can't match the dialog
@@ -318,7 +379,12 @@ class SipPhone extends EventEmitter {
   _routeLines(d) { return (d && d.routeSet) ? d.routeSet.map((r) => `Route: ${r}`) : []; }
   // Contact advertises the PUBLIC (STUN) address + a stable rinstance, so the
   // switch knows where to route in-dialog/inbound traffic. eyeBeam does the same.
-  _contact() { return `<sip:${this.user}@${this.advIp()}:${this.advPort()};rinstance=${this.rinstance}>`; }
+  _contact() {
+    // WS mode: Contact carries the pseudo-host + transport=ws; in-dialog requests
+    // (ACK/BYE) from the trunk route back through the bridge over the WebSocket.
+    if (this.wsMode) return `<sip:${this.user}@${this.wsHost};transport=ws;rinstance=${this.rinstance}>`;
+    return `<sip:${this.user}@${this.advIp()}:${this.advPort()};rinstance=${this.rinstance}>`;
+  }
   _aor() { return `sip:${this.user}@${this.cfg.domain}`; }
 
   _authHeader(method, uri, challenge, headerName) {
