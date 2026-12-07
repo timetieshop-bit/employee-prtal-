@@ -1150,13 +1150,13 @@ app.whenReady().then(async () => {
   // Present as Microsoft Edge on Windows (same engine the user's WebView2 app
   // uses, which sites don't flag) — the Edg/ token + Edge client-hint brands.
   const CLEAN_UA = `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${CH_REDUCED} Safari/537.36 Edg/${CH_REDUCED}`;
-  // DIAGNOSTIC bisect — your "initial builds worked" insight. When false, we present the
-  // browser WITHOUT any fingerprint faking (no UA override, no header rewrite; the JS
-  // navigator shims are also off via FIDELITY_SHIMS in webview-preload.js) — i.e. as
-  // close to a vanilla Electron/Chromium browser as the early builds. If Allstate chat
-  // returns with this OFF, the faking (not the network layer) is what broke it and we
-  // re-add only the minimum. WebRTC stays normal regardless.
-  const FINGERPRINT_SPOOF = false;
+  // Fingerprint presentation. The 0.9.113 bisect (all faking OFF) proved faking was NOT
+  // what blocked Allstate — chat failed identically with faking on and off. The real
+  // cause was the SharedArrayBuffer-without-crossOriginIsolated anomaly from the audio
+  // flag (see enable-features above), which is removed from browsed pages in
+  // webview-preload.js. So faking is ON here only to hide the raw "Electron" UA from
+  // ordinary sites; it is orthogonal to the Allstate fix. WebRTC stays normal regardless.
+  const FINGERPRINT_SPOOF = true;
   if (FINGERPRINT_SPOOF) { try { workSession.setUserAgent(CLEAN_UA); } catch (_) {} }
   // WebRTC IP policy — see WEBRTC_LEAK_GUARD above. 'default' = normal browser behaviour
   // so anti-fraud sensors see a normal WebRTC stack.
