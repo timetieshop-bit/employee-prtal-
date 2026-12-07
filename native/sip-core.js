@@ -280,10 +280,15 @@ class SipPhone extends EventEmitter {
   }
 
   // ---------- helpers ----------
-  // Account identity (From/Contact/AOR user) for SIP URIs: send the provisioned
-  // username verbatim with ONLY spaces percent-encoded (%20), exactly like
-  // eyeBeam. Keep "+", "(", ")", "-" literal. Do NOT strip to bare digits.
-  _id(s) { return String(s || '').trim().replace(/ /g, '%20'); }
+  // Account identity (From/Contact/AOR user) for SIP URIs. The user part MUST be
+  // RFC 3261-valid: spaces, parentheses and dashes are NOT allowed there, and a
+  // strict trunk (Kamailio/OpenSIPS/Asterisk) silently DROPS any message whose
+  // From/Contact URI it can't parse — no 100, no 407, no reply at all. That is
+  // exactly the "no response to INVITE/REGISTER" symptom on trunk 45.132.15.84.
+  // So reduce the provisioned number to clean E.164 digits with an optional
+  // leading "+", e.g. "+1 (231) 999-9091" -> "+12319999091". Digest auth still
+  // uses authUser (aitech) separately, so this only cleans the presented identity.
+  _id(s) { return String(s || '').trim().replace(/[^\d+]/g, ''); }
   // Dialed number (Request-URI/To user): drop formatting AND the leading "+"
   // (unless keepPlus) — trunk dial plans want bare digits like 18002908206.
   _num(s) {

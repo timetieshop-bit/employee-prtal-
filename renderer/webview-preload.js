@@ -11,21 +11,6 @@
 try { window.__EP_APP = true; window.__EMPLOYEE_PORTAL = true; } catch (_) {}
 
 // ============================================================
-// Allstate / Akamai fix (0.9.114). The app enables SharedArrayBuffer app-wide
-// (command-line flag in main.js) so the softphone can hand call audio to the
-// speaker worklet over shared memory. Side effect: BROWSED pages then see
-// `SharedArrayBuffer` defined WITHOUT `crossOriginIsolated` — a state that is
-// IMPOSSIBLE in a real Chrome (Chrome gates SAB behind cross-origin isolation).
-// Anti-bot sensors read that one-liner as a tampered/non-standard browser; it is
-// what hard-blocked Allstate where the same proxy in real Chrome passed. Browsed
-// sites never need SAB, so we delete it here (guest world only). The softphone's
-// own window is NOT a webview and keeps SAB — call audio is unaffected. V8 exposes
-// built-in globals as configurable, so delete fully removes it: afterwards both
-// `typeof SharedArrayBuffer === 'undefined'` and `'SharedArrayBuffer' in window ===
-// false`, exactly like a real Chrome that is not cross-origin isolated.
-try { delete globalThis.SharedArrayBuffer; } catch (_) {}
-
-// ============================================================
 // Browser-fidelity normalization
 // The embedded browser is driven by a human agent, but Electron leaks a few JS
 // signals (Electron brands in navigator.userAgentData, no window.chrome, empty
@@ -37,36 +22,19 @@ try { delete globalThis.SharedArrayBuffer; } catch (_) {}
 // person is browsing — it removes a self-inflicted inconsistency.
 // ============================================================
 (() => {
-  // Fingerprint-fidelity shims. These help general sites (Google) see a consistent
-  // Chrome. The v0.9.109 test proved they are NOT what blocks Allstate (disabling them
-  // changed nothing there), so they're left ON. The redundant navigator.webdriver
-  // override was removed separately (native false via disabled AutomationControlled).
-  // Restored ON after the 0.9.113 bisect: these present a consistent Chrome identity so
-  // ordinary sites don't see the raw "Electron" userAgentData/brands. They are NOT the
-  // Allstate fix (0.9.109 proved that) — the SharedArrayBuffer removal above is — but
-  // without them the UA says Edge while userAgentData says Electron, an inconsistency
-  // worth avoiding now that the real blocker is handled.
-  const FIDELITY_SHIMS = true;
-  if (!FIDELITY_SHIMS) return;
   try {
     const def = (obj, prop, getter) => {
       try { Object.defineProperty(obj, prop, { get: getter, configurable: true }); } catch (_) {}
     };
     const ua = navigator.userAgent || '';
-    // The UA STRING is reduced (Chrome/<major>.0.0.0) like modern browsers, but the
-    // high-entropy client hints must still report the REAL full build — reporting the
-    // reduced "x.0.0.0" there is itself a tell. Pull the real build from the runtime.
-    let realFull = '';
-    try { realFull = (typeof process !== 'undefined' && process.versions && process.versions.chrome) || ''; } catch (_) {}
-    const major = (ua.match(/Chrome\/(\d+)/) || [])[1] || realFull.split('.')[0] || '126';
-    const fullVer = realFull || `${major}.0.0.0`;
+    const m = ua.match(/Chrome\/(\d+)\.(\d+)\.(\d+)\.(\d+)/);
+    const major = (m && m[1]) || (ua.match(/Chrome\/(\d+)/) || [])[1] || '126';
+    const fullVer = m ? `${m[1]}.${m[2]}.${m[3]}.${m[4]}` : `${major}.0.0.0`;
 
-    // navigator.webdriver is left NATIVE: the app disables Blink's AutomationControlled
-    // feature, so it already reports false through the real native getter. Redefining it
-    // here would swap that for a detectable JS getter — the exact "stealth automation"
-    // tell anti-fraud sensors (e.g. Allstate's) look for.
+    // 1) navigator.webdriver = false (belt-and-suspenders with the Chromium switch)
+    def(Navigator.prototype, 'webdriver', () => false);
 
-    // navigator.userAgentData aligned to Microsoft Edge on Windows (no "Electron")
+    // 2) navigator.userAgentData aligned to Microsoft Edge on Windows (no "Electron")
     const brands = [
       { brand: 'Chromium', version: major },
       { brand: 'Microsoft Edge', version: major },
@@ -79,16 +47,15 @@ try { delete globalThis.SharedArrayBuffer; } catch (_) {}
       getHighEntropyValues: () => Promise.resolve({
         architecture: 'x86', bitness: '64', brands,
         fullVersionList: brands.map((b) => ({ brand: b.brand, version: b.brand === 'Not.A/Brand' ? '24.0.0.0' : fullVer })),
-        mobile: false, model: '', platform: 'Windows', platformVersion: '10.0.0',
+        mobile: false, model: '', platform: 'Windows', platformVersion: '15.0.0',
         uaFullVersion: fullVer, wow64: false,
       }),
       toJSON: () => ({ brands, mobile: false, platform: 'Windows' }),
     };
     def(Navigator.prototype, 'userAgentData', () => uaData);
 
-    // navigator.languages — always ['en-US','en'] to match real Chrome exactly (the
-    // native Electron value is just ['en-US'], a small but real mismatch).
-    def(Navigator.prototype, 'languages', () => ['en-US', 'en']);
+    // navigator.languages present
+    if (!navigator.languages || !navigator.languages.length) def(Navigator.prototype, 'languages', () => ['en-US', 'en']);
 
     // 3) window.chrome (runtime / app / csi / loadTimes) like real Chrome
     if (!window.chrome) window.chrome = {};

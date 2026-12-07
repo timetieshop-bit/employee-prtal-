@@ -19,15 +19,9 @@ app.commandLine.appendSwitch('disable-quic');
 // is built on, so legitimate browsing isn't blocked by a false positive.
 app.commandLine.appendSwitch('disable-blink-features', 'AutomationControlled');
 
-// WebRTC IP-leak guard. DIAGNOSTIC: disabled. `disable_non_proxied_udp` cripples
-// WebRTC's normal UDP candidate gathering, which anti-fraud sensors (e.g. Allstate)
-// probe and flag as a VPN/automation environment — a strong suspect for why the
-// embedded browser is blocked where a normal browser (even on the proxy) is not.
-// When false, WebRTC behaves like a normal browser. If this proves to be the cause,
-// we'll switch to 'default_public_interface_only' (hides local IPs without crippling
-// WebRTC) rather than fully re-enabling this.
-const WEBRTC_LEAK_GUARD = false;
-if (WEBRTC_LEAK_GUARD) app.commandLine.appendSwitch('force-webrtc-ip-handling-policy', 'disable_non_proxied_udp');
+// Don't leak the real IP over WebRTC when browsing behind the proxy (matches the
+// WebView2 browser's behaviour).
+app.commandLine.appendSwitch('force-webrtc-ip-handling-policy', 'disable_non_proxied_udp');
 
 // Windows 11 aggressively marks background/occluded windows as hidden and
 // suspends their rendering, which makes webContents.capturePage() come back BLACK
@@ -421,31 +415,15 @@ function lockWebContents(wc) {
   //      window. Denying it makes window.open() return null and the submission
   //      silently fails (spinner flashes and dies). Allow it as a controlled
   //      child window on the SAME locked, proxied session so the post completes.
-  wc.setWindowOpenHandler((details) => {
-    const { url, disposition, features } = details;
-    const isHttp = /^https?:\/\//i.test(url);
-    // A GENUINE popup — window.open(url, name, "width=…,height=…") — comes through as a
-    // 'new-window' disposition or carries window features. Live-chat widgets, OAuth/SSO
-    // sign-in popups and "pay in a popup" flows depend on the RETURNED window reference
-    // and window.opener/postMessage, so denying it (window.open() → null) silently
-    // breaks them — this is what killed Allstate live chat. Allow those as a locked
-    // child window on the same proxied session: still fully inside the privacy
-    // container, just a window instead of a tab.
-    const isPopup = disposition === 'new-window' || (features && features.length > 0) || !isHttp;
-    if (isHttp && !isPopup) {
-      // Plain target=_blank / window.open(url) → keep the clean in-app tab experience.
+  wc.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) {
       if (mainWindow) mainWindow.webContents.send('nav:external', url);
       return { action: 'deny' };
     }
-    // Honour the page's requested popup size when sane, else a sensible default.
-    const fw = features && /(?:^|[,;\s])width\s*=\s*(\d+)/i.exec(features);
-    const fh = features && /(?:^|[,;\s])height\s*=\s*(\d+)/i.exec(features);
-    const width = fw ? Math.min(1400, Math.max(300, +fw[1])) : 520;
-    const height = fh ? Math.min(1100, Math.max(300, +fh[1])) : 640;
     return {
       action: 'allow',
       overrideBrowserWindowOptions: {
-        width, height, minimizable: false, maximizable: false,
+        width: 520, height: 640, minimizable: false, maximizable: false,
         autoHideMenuBar: true, backgroundColor: '#ffffff',
         webPreferences: {
           partition: 'persist:work',   // same proxied session + permissions
@@ -1150,18 +1128,10 @@ app.whenReady().then(async () => {
   // Present as Microsoft Edge on Windows (same engine the user's WebView2 app
   // uses, which sites don't flag) — the Edg/ token + Edge client-hint brands.
   const CLEAN_UA = `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${CH_REDUCED} Safari/537.36 Edg/${CH_REDUCED}`;
-  // Fingerprint presentation. The 0.9.113 bisect (all faking OFF) proved faking was NOT
-  // what blocked Allstate — chat failed identically with faking on and off. The real
-  // cause was the SharedArrayBuffer-without-crossOriginIsolated anomaly from the audio
-  // flag (see enable-features above), which is removed from browsed pages in
-  // webview-preload.js. So faking is ON here only to hide the raw "Electron" UA from
-  // ordinary sites; it is orthogonal to the Allstate fix. WebRTC stays normal regardless.
-  const FINGERPRINT_SPOOF = true;
-  if (FINGERPRINT_SPOOF) { try { workSession.setUserAgent(CLEAN_UA); } catch (_) {} }
-  // WebRTC IP policy — see WEBRTC_LEAK_GUARD above. 'default' = normal browser behaviour
-  // so anti-fraud sensors see a normal WebRTC stack.
-  try { workSession.setWebRTCIPHandlingPolicy(WEBRTC_LEAK_GUARD ? 'disable_non_proxied_udp' : 'default'); } catch (_) {}
-  if (FINGERPRINT_SPOOF) workSession.webRequest.onBeforeSendHeaders((details, cb) => {
+  try { workSession.setUserAgent(CLEAN_UA); } catch (_) {}
+  // Stop WebRTC from exposing the real IP behind the proxy (as the WebView2 app does).
+  try { workSession.setWebRTCIPHandlingPolicy('disable_non_proxied_udp'); } catch (_) {}
+  workSession.webRequest.onBeforeSendHeaders((details, cb) => {
     const h = details.requestHeaders;
     h['User-Agent'] = CLEAN_UA;
     // Client hints matching the Edge UA (no "Electron" brand).
