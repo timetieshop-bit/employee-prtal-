@@ -1150,11 +1150,18 @@ app.whenReady().then(async () => {
   // Present as Microsoft Edge on Windows (same engine the user's WebView2 app
   // uses, which sites don't flag) — the Edg/ token + Edge client-hint brands.
   const CLEAN_UA = `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${CH_REDUCED} Safari/537.36 Edg/${CH_REDUCED}`;
-  try { workSession.setUserAgent(CLEAN_UA); } catch (_) {}
-  // WebRTC IP policy — see WEBRTC_LEAK_GUARD above. Diagnostic: 'default' (normal
-  // browser behaviour) so anti-fraud sensors see a normal WebRTC stack.
+  // DIAGNOSTIC bisect — your "initial builds worked" insight. When false, we present the
+  // browser WITHOUT any fingerprint faking (no UA override, no header rewrite; the JS
+  // navigator shims are also off via FIDELITY_SHIMS in webview-preload.js) — i.e. as
+  // close to a vanilla Electron/Chromium browser as the early builds. If Allstate chat
+  // returns with this OFF, the faking (not the network layer) is what broke it and we
+  // re-add only the minimum. WebRTC stays normal regardless.
+  const FINGERPRINT_SPOOF = false;
+  if (FINGERPRINT_SPOOF) { try { workSession.setUserAgent(CLEAN_UA); } catch (_) {} }
+  // WebRTC IP policy — see WEBRTC_LEAK_GUARD above. 'default' = normal browser behaviour
+  // so anti-fraud sensors see a normal WebRTC stack.
   try { workSession.setWebRTCIPHandlingPolicy(WEBRTC_LEAK_GUARD ? 'disable_non_proxied_udp' : 'default'); } catch (_) {}
-  workSession.webRequest.onBeforeSendHeaders((details, cb) => {
+  if (FINGERPRINT_SPOOF) workSession.webRequest.onBeforeSendHeaders((details, cb) => {
     const h = details.requestHeaders;
     h['User-Agent'] = CLEAN_UA;
     // Client hints matching the Edge UA (no "Electron" brand).

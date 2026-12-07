@@ -26,7 +26,10 @@ try { window.__EP_APP = true; window.__EMPLOYEE_PORTAL = true; } catch (_) {}
   // Chrome. The v0.9.109 test proved they are NOT what blocks Allstate (disabling them
   // changed nothing there), so they're left ON. The redundant navigator.webdriver
   // override was removed separately (native false via disabled AutomationControlled).
-  const FIDELITY_SHIMS = true;
+  // DIAGNOSTIC bisect (paired with FINGERPRINT_SPOOF in main.js) — off = no navigator
+  // faking (userAgentData, window.chrome, plugins, WebGL, permissions all native), so
+  // the page sees a vanilla Electron/Chromium browser like the early builds.
+  const FIDELITY_SHIMS = false;
   if (!FIDELITY_SHIMS) return;
   try {
     const def = (obj, prop, getter) => {
