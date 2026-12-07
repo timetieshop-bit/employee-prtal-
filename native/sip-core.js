@@ -252,7 +252,9 @@ class SipPhone extends EventEmitter {
     // against the trunk's 401/407 challenge (handled in _onInviteResp).
     if (this.cfg.register === false) {
       this.registered = true;
-      this.emit('status', 'ready (outbound-only, local port ' + this.localPort + ', advertising ' + this.advIp() + ':' + this.advPort() + ')');
+      this.emit('status', this.wsMode
+        ? 'ready (outbound-only, signalling over wss)'
+        : 'ready (outbound-only, local port ' + this.localPort + ', advertising ' + this.advIp() + ':' + this.advPort() + ')');
       this.emit('registered');
       return;
     }
@@ -473,7 +475,9 @@ class SipPhone extends EventEmitter {
         this._sendInvite(d._lastAuth);
         this._inviteWatch = setTimeout(() => {
           const dd = this.dialog; if (!dd || dd.state !== 'calling' || dd._gotResp) return;
-          this.emit('failed', 'no response from trunk (port ' + this.localPort + '). Close any other softphone (eyeBeam) so this phone can use UDP 5060, and check the trunk IP/port and firewall.');
+          this.emit('failed', this.wsMode
+            ? 'no response from trunk (via wss bridge). Check the VPS bridge (pm2 logs acd-ws) and that the trunk is reachable from the VPS.'
+            : 'no response from trunk (port ' + this.localPort + '). Close any other softphone (eyeBeam) so this phone can use UDP 5060, and check the trunk IP/port and firewall.');
           this._clearCallWatch();
           if (this.rtp) { this.rtp.close(); this.rtp = null; }
           this.dialog = null;
@@ -606,6 +610,10 @@ class SipPhone extends EventEmitter {
   // ---------- incoming SIP ----------
   _onSip(str) {
     const msg = parseMsg(str);
+    // Log every inbound SIP line so the trunk's actual replies are visible
+    // (e.g. "← SIP/2.0 407 …" vs "← SIP/2.0 404 No Route") — essential for
+    // diagnosing per-number routing like toll-free.
+    try { this.emit('debug', '← ' + ((str.split('\r\n')[0] || '').trim())); } catch (_) {}
     // Incoming requests (BYE, OPTIONS)
     if (msg.status === null) { this._onRequest(msg); return; }
 
