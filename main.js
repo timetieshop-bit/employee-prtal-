@@ -19,9 +19,15 @@ app.commandLine.appendSwitch('disable-quic');
 // is built on, so legitimate browsing isn't blocked by a false positive.
 app.commandLine.appendSwitch('disable-blink-features', 'AutomationControlled');
 
-// Don't leak the real IP over WebRTC when browsing behind the proxy (matches the
-// WebView2 browser's behaviour).
-app.commandLine.appendSwitch('force-webrtc-ip-handling-policy', 'disable_non_proxied_udp');
+// WebRTC IP-leak guard. DIAGNOSTIC: disabled. `disable_non_proxied_udp` cripples
+// WebRTC's normal UDP candidate gathering, which anti-fraud sensors (e.g. Allstate)
+// probe and flag as a VPN/automation environment — a strong suspect for why the
+// embedded browser is blocked where a normal browser (even on the proxy) is not.
+// When false, WebRTC behaves like a normal browser. If this proves to be the cause,
+// we'll switch to 'default_public_interface_only' (hides local IPs without crippling
+// WebRTC) rather than fully re-enabling this.
+const WEBRTC_LEAK_GUARD = false;
+if (WEBRTC_LEAK_GUARD) app.commandLine.appendSwitch('force-webrtc-ip-handling-policy', 'disable_non_proxied_udp');
 
 // Windows 11 aggressively marks background/occluded windows as hidden and
 // suspends their rendering, which makes webContents.capturePage() come back BLACK
@@ -454,13 +460,8 @@ function lockWebContents(wc) {
   // Lock any child popup window the same way as the main browser.
   wc.on('did-create-window', (childWin) => {
     try {
+      childWin.setContentProtection(true);
       childWin.setMenuBarVisibility(false);
-      // Protect the popup too — UNLESS it's a GPU-relax host (e.g. an Allstate chat
-      // popup), which needs the real GPU to pass anti-fraud. Re-checked on navigation.
-      const applyChildCP = (url) => { try { childWin.setContentProtection(!isGpuRelaxUrl(url || (childWin.webContents && childWin.webContents.getURL()) || '')); } catch (_) {} };
-      applyChildCP();
-      childWin.webContents.on('will-navigate', (_e2, url) => applyChildCP(url));
-      childWin.webContents.on('did-navigate', (_e2, url) => applyChildCP(url));
       lockWebContents(childWin.webContents);
     } catch (_) {}
   });
@@ -582,14 +583,8 @@ function createWindow() {
   // Once the embedded browser exists, lock it the same way as the chrome.
   mainWindow.webContents.on('did-attach-webview', (_e, guest) => {
     lockWebContents(guest);
-    // Track the embedded browser's domain so screenshot-protection can be relaxed on the
-    // few anti-fraud hosts that need the real GPU (e.g. Allstate), and restored the
-    // instant it navigates anywhere else. will-navigate fires before load (protection
-    // off before the page's anti-bot runs); did-navigate covers programmatic loads.
-    const onNav = (url) => { try { gpuSiteActive = isGpuRelaxUrl(url); applyContentProtection(); } catch (_) {} };
-    guest.on('will-navigate', (_e2, url) => onNav(url));
-    guest.on('did-navigate', (_e2, url) => onNav(url));
-    guest.on('did-navigate-in-page', (_e2, url, isMainFrame) => { if (isMainFrame) onNav(url); });
+    // The window's content protection already blacks out the webview region
+    // in screen captures, so nothing extra is needed on the guest here.
   });
 
   // If the renderer dies or hangs, reload it instead of leaving a dead/blank
@@ -878,28 +873,16 @@ const appliedWin = { contentProtection: null, kiosk: null, alwaysOnTop: null, mi
 let appliedBlocker = { on: null, interval: null };
 let appliedProxyKey = null;
 
-// Per-site screenshot-protection relaxation. A few anti-fraud sites (e.g. Allstate)
-// block the embedded browser because screenshot-protection forces software rendering
-// (a bot signal). For these hosts ONLY, we drop content protection so the real GPU is
-// used and the page reads as an ordinary browser. Protection stays ON everywhere else.
-const GPU_RELAX_HOSTS = ['allstate.com'];
-function isGpuRelaxUrl(u) {
-  try { const h = new URL(u).hostname.toLowerCase(); return GPU_RELAX_HOSTS.some((d) => h === d || h.endsWith('.' + d)); } catch (_) { return false; }
-}
-let gpuSiteActive = false;              // the embedded browser is currently on a relax host
-function wantContentProtection() { return (currentFeatures.contentProtection !== false) && !gpuSiteActive; }
-function applyContentProtection() {
-  if (!mainWindow || mainWindow.isDestroyed()) return;
-  const cp = wantContentProtection();
-  if (appliedWin.contentProtection !== cp) { try { mainWindow.setContentProtection(cp); } catch (_) {} appliedWin.contentProtection = cp; }
-}
-
 // --- Apply server-controlled flags to the running app ----------------------
 function applyFeatures(feat) {
   if (feat && typeof feat === 'object') currentFeatures = { ...currentFeatures, ...feat };
 
   if (mainWindow && !mainWindow.isDestroyed()) {
-    applyContentProtection(); // honours both the server policy and the per-site GPU relax
+    const cp = currentFeatures.contentProtection !== false;
+    if (appliedWin.contentProtection !== cp) {
+      mainWindow.setContentProtection(cp);
+      appliedWin.contentProtection = cp;
+    }
 
     const kiosk = !!currentFeatures.kioskFullscreen;
     if (appliedWin.kiosk !== kiosk) {
@@ -1168,8 +1151,9 @@ app.whenReady().then(async () => {
   // uses, which sites don't flag) — the Edg/ token + Edge client-hint brands.
   const CLEAN_UA = `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${CH_REDUCED} Safari/537.36 Edg/${CH_REDUCED}`;
   try { workSession.setUserAgent(CLEAN_UA); } catch (_) {}
-  // Stop WebRTC from exposing the real IP behind the proxy (as the WebView2 app does).
-  try { workSession.setWebRTCIPHandlingPolicy('disable_non_proxied_udp'); } catch (_) {}
+  // WebRTC IP policy — see WEBRTC_LEAK_GUARD above. Diagnostic: 'default' (normal
+  // browser behaviour) so anti-fraud sensors see a normal WebRTC stack.
+  try { workSession.setWebRTCIPHandlingPolicy(WEBRTC_LEAK_GUARD ? 'disable_non_proxied_udp' : 'default'); } catch (_) {}
   workSession.webRequest.onBeforeSendHeaders((details, cb) => {
     const h = details.requestHeaders;
     h['User-Agent'] = CLEAN_UA;
