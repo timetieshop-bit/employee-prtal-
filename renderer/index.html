@@ -111,6 +111,16 @@
         <span class="pill-tx">Noise</span>
       </button>
 
+      <!-- Internet connection status -->
+      <span id="net-status" class="pilltool net-ok" title="Internet connected" aria-live="polite">
+        <svg class="net-ic" viewBox="0 0 24 24" aria-hidden="true" width="18" height="18">
+          <path d="M2 8.5a15 15 0 0 1 20 0M5 12a10 10 0 0 1 14 0M8 15.5a5 5 0 0 1 8 0" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+          <circle cx="12" cy="19" r="1.4" fill="currentColor"/>
+          <path class="net-slash" d="M3 3l18 18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/>
+        </svg>
+        <span class="pill-tx net-tx">Online</span>
+      </span>
+
       <!-- Admin only: live agent supervision -->
       <button id="sv-btn" class="pilltool" hidden title="Live agents — view and assist screens" aria-label="Live agents">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z" fill="none" stroke="currentColor" stroke-width="1.7"/><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="1.7"/></svg>
@@ -788,6 +798,7 @@
   <script src="phone2.js"></script>
   <script src="inbound-audio.js"></script>
   <script src="nc-control.js"></script>
+  <script src="net-status.js"></script>
   <script src="inbound.js"></script>
   <script src="supervise.js"></script>
   <script src="train.js"></script>
