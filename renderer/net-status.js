@@ -24,11 +24,11 @@ window.NetStatus = (function () {
       /* top-bar icon */
       '#net-status{display:inline-flex;align-items:center;gap:6px;border-radius:999px;padding:4px 11px;transition:background .3s,box-shadow .3s,color .3s;}' +
       '#net-status .net-slash{display:none;}' +
-      // online — green radiant pill
-      '#net-status.net-ok{color:#047857;background:linear-gradient(180deg,#d1fae5,#a7f3d0);box-shadow:0 0 0 1px rgba(16,185,129,.45),0 0 12px rgba(16,185,129,.55);}' +
+      // online — green BORDER only (no fill), with a soft glow
+      '#net-status.net-ok{color:#047857;background:transparent;box-shadow:inset 0 0 0 1.5px #10b981,0 0 7px rgba(16,185,129,.5);}' +
       '#net-status.net-ok .net-tx{color:#047857;font-weight:700;}' +
-      // offline — red, struck-through, blinking
-      '#net-status.net-off{color:#dc2626;background:rgba(220,38,38,.12);box-shadow:0 0 0 1px rgba(220,38,38,.45);animation:netBlink 1.2s ease-in-out infinite;}' +
+      // offline — red border only, struck-through, blinking
+      '#net-status.net-off{color:#dc2626;background:transparent;box-shadow:inset 0 0 0 1.5px #dc2626;animation:netBlink 1.2s ease-in-out infinite;}' +
       '#net-status.net-off .net-slash{display:block;}' +
       '#net-status.net-off .net-tx{color:#dc2626;}' +
       '@keyframes netBlink{0%,100%{opacity:1}50%{opacity:.45}}' +
@@ -157,6 +157,8 @@ window.NetStatus = (function () {
 
   // ---------------------------------------------------------------- init
   function init() {
+    injectStyle();   // load the pill CSS now (hides the slash + styles the pill) so the
+                     // correct look shows immediately on startup, not only once offline
     icon = document.getElementById('net-status');
     paintIcon();
     // NIC events are only hints to re-check immediately — never the decision itself.
