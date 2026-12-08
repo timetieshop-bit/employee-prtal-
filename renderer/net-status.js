@@ -12,11 +12,7 @@
 // The moment connectivity returns, both clear automatically — the phones
 // re-register on their own (ws links retry every 5s), so nothing else is needed.
 window.NetStatus = (function () {
-  var HB_MS = 5000;     // heartbeat cadence
-  var TIMEOUT = 8000;   // a probe slower than this counts as a failure
-  var FAIL_TRIP = 2;    // consecutive failures before we declare offline
-
-  var offline = false, failCount = 0, hbTimer = null, probing = false;
+  var offline = false, hbTimer = null;
   var overlay = null, icon = null, since = 0, sinceTimer = null;
 
   // ---------------------------------------------------------------- styles
@@ -79,7 +75,7 @@ window.NetStatus = (function () {
       '</div>';
     document.body.appendChild(overlay);
     var btn = overlay.querySelector('#net-retry');
-    if (btn) btn.addEventListener('click', function () { failCount = 0; tick(); });
+    if (btn) btn.addEventListener('click', function () { evaluate(); });
   }
 
   function fmtSince() {
@@ -124,45 +120,29 @@ window.NetStatus = (function () {
     }
   }
 
-  // ---------------------------------------------------------------- probe
-  function probe() {
-    // A heartbeat to the backend via main. Treat a rejection, an {ok:false}, or a
-    // timeout as "no connectivity". If no heartbeat API exists, fall back to onLine.
-    if (!(window.portal && typeof window.portal.heartbeat === 'function')) {
-      return Promise.resolve(navigator.onLine !== false);
-    }
-    return Promise.race([
-      Promise.resolve().then(function () { return window.portal.heartbeat(); })
-        .then(function (r) { return !(r === false || (r && r.ok === false)); })
-        .catch(function () { return false; }),
-      new Promise(function (res) { setTimeout(function () { res(false); }, TIMEOUT); })
-    ]);
-  }
-
-  function tick() {
-    if (probing) return;
-    probing = true;
-    probe().then(function (good) {
-      probing = false;
-      if (navigator.onLine === false) good = false; // NIC says down → trust it
-      if (good) { failCount = 0; setOnline(); }
-      else { failCount++; if (failCount >= FAIL_TRIP) setOffline(); }
-    });
+  // ---------------------------------------------------------------- evaluate
+  // Drive purely off the NIC/link state (navigator.onLine), which is reliable in the
+  // desktop app and only false when the ethernet/Wi-Fi link is actually down. We do
+  // NOT trip offline from the server heartbeat: that heartbeat is authenticated and
+  // returns "not ok" for non-network reasons — notably on the login screen before a
+  // session exists, or on a slow/again API reply — which used to show the reconnect
+  // screen even while the machine was fully online.
+  function evaluate() {
+    if (navigator.onLine === false) setOffline();
+    else setOnline();
   }
 
   // ---------------------------------------------------------------- init
   function init() {
     icon = document.getElementById('net-status');
     paintIcon();
-    // Instant NIC-level signals.
-    window.addEventListener('offline', function () { failCount = FAIL_TRIP; setOffline(); });
-    window.addEventListener('online', function () { failCount = 0; tick(); });
-    // Confirming heartbeat loop.
-    tick();
-    hbTimer = setInterval(tick, HB_MS);
+    window.addEventListener('offline', evaluate);
+    window.addEventListener('online', evaluate);
+    evaluate();
+    hbTimer = setInterval(evaluate, 3000); // safety re-check in case an event is missed
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init, { once: true });
   else init();
 
-  return { isOffline: function () { return offline; }, check: tick };
+  return { isOffline: function () { return offline; }, check: evaluate };
 })();
