@@ -75,7 +75,7 @@ window.NetStatus = (function () {
       '</div>';
     document.body.appendChild(overlay);
     var btn = overlay.querySelector('#net-retry');
-    if (btn) btn.addEventListener('click', function () { evaluate(); });
+    if (btn) btn.addEventListener('click', function () { fails = 0; evaluate(); });
   }
 
   function fmtSince() {
@@ -120,26 +120,40 @@ window.NetStatus = (function () {
     }
   }
 
-  // ---------------------------------------------------------------- evaluate
-  // Drive purely off the NIC/link state (navigator.onLine), which is reliable in the
-  // desktop app and only false when the ethernet/Wi-Fi link is actually down. We do
-  // NOT trip offline from the server heartbeat: that heartbeat is authenticated and
-  // returns "not ok" for non-network reasons — notably on the login screen before a
-  // session exists, or on a slow/again API reply — which used to show the reconnect
-  // screen even while the machine was fully online.
+  // ---------------------------------------------------------------- probe
+  // Authoritative check: ask the main process to ACTUALLY reach the backend
+  // (ping.php). Any HTTP response — even a pre-login 401 — means the internet is up;
+  // only a true no-route failure means offline. navigator.onLine is deliberately NOT
+  // used to decide: in Electron it reports "offline" even on a live ethernet link,
+  // which is exactly what showed the reconnect screen / struck-Wi-Fi icon while
+  // actually connected. We only use its events as a hint to re-check sooner.
+  var checking = false, fails = 0;
+  var FAIL_TRIP = 2; // consecutive unreachable results before we show the overlay
+
   function evaluate() {
-    if (navigator.onLine === false) setOffline();
-    else setOnline();
+    if (checking) return;
+    if (!(window.portal && typeof window.portal.netPing === 'function')) {
+      setOnline(); return; // no probe available — don't guess the user offline
+    }
+    checking = true;
+    Promise.resolve().then(function () { return window.portal.netPing(); })
+      .then(function (r) {
+        checking = false;
+        if (r && r.reachable) { fails = 0; setOnline(); }
+        else { fails++; if (fails >= FAIL_TRIP) setOffline(); }
+      })
+      .catch(function () { checking = false; fails++; if (fails >= FAIL_TRIP) setOffline(); });
   }
 
   // ---------------------------------------------------------------- init
   function init() {
     icon = document.getElementById('net-status');
     paintIcon();
+    // NIC events are only hints to re-check immediately — never the decision itself.
     window.addEventListener('offline', evaluate);
-    window.addEventListener('online', evaluate);
+    window.addEventListener('online', function () { fails = 0; evaluate(); });
     evaluate();
-    hbTimer = setInterval(evaluate, 3000); // safety re-check in case an event is missed
+    hbTimer = setInterval(evaluate, 5000);
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init, { once: true });
   else init();

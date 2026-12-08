@@ -1690,6 +1690,24 @@ ipcMain.handle('monitor:heartbeat', async () => {
   catch (e) { return { ok: false, error: 'network' }; }
 });
 
+// Reachability probe for the connection indicator. ANY HTTP response — even 401/404/
+// 500 — proves the internet + backend are reachable; only a real network-level
+// failure (DNS/timeout/connection refused) means "no internet". Unauthenticated, so
+// it works on the login screen too. This is the authoritative signal — navigator.
+// onLine is unreliable in Electron and must NOT be used to decide offline.
+ipcMain.handle('net:ping', async () => {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => { try { ctrl.abort(); } catch (_) {} }, 7000);
+  try {
+    const res = await fetch(`${API_BASE}/ping.php`, { method: 'GET', cache: 'no-store', signal: ctrl.signal });
+    return { reachable: true, status: res.status };
+  } catch (_) {
+    return { reachable: false };
+  } finally {
+    clearTimeout(timer);
+  }
+});
+
 ipcMain.handle('monitor:event', async (_e, { type, meta }) => {
   try { return await apiCall('event.php', 'POST', { type, meta }); }
   catch (e) { return { ok: false, error: 'network' }; }

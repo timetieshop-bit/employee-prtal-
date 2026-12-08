@@ -8,6 +8,7 @@ contextBridge.exposeInMainWorld('portal', {
 
   // Monitoring
   heartbeat: () => ipcRenderer.invoke('monitor:heartbeat'),
+  netPing: () => ipcRenderer.invoke('net:ping'),
   reportEvent: (type, meta) => ipcRenderer.invoke('monitor:event', { type, meta }),
   reportViolation: (url, shot) => ipcRenderer.invoke('monitor:violation', { url, shot }),
   cameraEvent: (reason, shot) => ipcRenderer.invoke('camera:event', { reason, shot }),
