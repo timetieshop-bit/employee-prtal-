@@ -105,13 +105,7 @@
         <span id="inbound-dot" class="phone2-dot" title="Not ready"></span>
       </button>
 
-      <!-- Global noise cancellation (all phones + in-app websites) -->
-      <button id="nc-btn" class="pilltool" title="Noise cancellation" aria-label="Noise cancellation" aria-pressed="false">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a4 4 0 0 0-4 4v4a4 4 0 0 0 8 0V7a4 4 0 0 0-4-4z" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><path d="M4 4l16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
-        <span class="pill-tx">Noise</span>
-      </button>
-
-      <!-- Internet connection status -->
+      <!-- Internet connection status (first pill) -->
       <span id="net-status" class="pilltool net-ok" title="Internet connected" aria-live="polite">
         <svg class="net-ic" viewBox="0 0 24 24" aria-hidden="true" width="18" height="18">
           <path d="M2 8.5a15 15 0 0 1 20 0M5 12a10 10 0 0 1 14 0M8 15.5a5 5 0 0 1 8 0" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
@@ -120,6 +114,12 @@
         </svg>
         <span class="pill-tx net-tx">Online</span>
       </span>
+
+      <!-- Global noise cancellation (all phones + in-app websites) -->
+      <button id="nc-btn" class="pilltool" title="Noise cancellation" aria-label="Noise cancellation" aria-pressed="false">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a4 4 0 0 0-4 4v4a4 4 0 0 0 8 0V7a4 4 0 0 0-4-4z" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><path d="M4 4l16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+        <span class="pill-tx">Noise</span>
+      </button>
 
       <!-- Admin only: live agent supervision -->
       <button id="sv-btn" class="pilltool" hidden title="Live agents — view and assist screens" aria-label="Live agents">
@@ -137,7 +137,9 @@
       </div>
 
       <span id="shift-late" class="shift-late" hidden></span>
-      <div class="shift">
+      <!-- Shift countdown hidden per request; elements kept so the shift-end logic
+           (auto-close once the shift is over) still works. -->
+      <div class="shift" style="display:none">
         <span class="shift-label" id="shift-label">Shift left</span>
         <span id="shift-clock" class="shift-clock">00:00:00</span>
       </div>

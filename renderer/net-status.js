@@ -22,12 +22,15 @@ window.NetStatus = (function () {
     s.id = 'net-style';
     s.textContent =
       /* top-bar icon */
-      '#net-status{display:inline-flex;align-items:center;gap:6px;}' +
+      '#net-status{display:inline-flex;align-items:center;gap:6px;border-radius:999px;padding:4px 11px;transition:background .3s,box-shadow .3s,color .3s;}' +
       '#net-status .net-slash{display:none;}' +
-      '#net-status.net-off{color:#dc2626;}' +
+      // online — green radiant pill
+      '#net-status.net-ok{color:#047857;background:linear-gradient(180deg,#d1fae5,#a7f3d0);box-shadow:0 0 0 1px rgba(16,185,129,.45),0 0 12px rgba(16,185,129,.55);}' +
+      '#net-status.net-ok .net-tx{color:#047857;font-weight:700;}' +
+      // offline — red, struck-through, blinking
+      '#net-status.net-off{color:#dc2626;background:rgba(220,38,38,.12);box-shadow:0 0 0 1px rgba(220,38,38,.45);animation:netBlink 1.2s ease-in-out infinite;}' +
       '#net-status.net-off .net-slash{display:block;}' +
       '#net-status.net-off .net-tx{color:#dc2626;}' +
-      '#net-status.net-off{animation:netBlink 1.2s ease-in-out infinite;}' +
       '@keyframes netBlink{0%,100%{opacity:1}50%{opacity:.45}}' +
       /* full-screen overlay */
       '.net-overlay{position:fixed;inset:0;z-index:12000;display:flex;align-items:center;justify-content:center;' +
@@ -92,6 +95,7 @@ window.NetStatus = (function () {
     if (!icon) icon = document.getElementById('net-status');
     if (!icon) return;
     icon.classList.toggle('net-off', offline);
+    icon.classList.toggle('net-ok', !offline);
     var tx = icon.querySelector('.net-tx');
     if (tx) tx.textContent = offline ? 'Offline' : 'Online';
     icon.title = offline ? 'No internet connection' : 'Internet connected';
@@ -110,9 +114,10 @@ window.NetStatus = (function () {
     sinceTimer = setInterval(paintMeta, 1000);
   }
   function setOnline() {
-    if (!offline) return;
+    var was = offline;
     offline = false; since = 0;
-    paintIcon();
+    paintIcon();                       // always repaint so the green pill shows
+    if (!was) return;                  // was already online — nothing to tear down
     if (sinceTimer) { clearInterval(sinceTimer); sinceTimer = null; }
     if (overlay) {
       overlay.classList.remove('show');
@@ -127,9 +132,14 @@ window.NetStatus = (function () {
   // used to decide: in Electron it reports "offline" even on a live ethernet link,
   // which is exactly what showed the reconnect screen / struck-Wi-Fi icon while
   // actually connected. We only use its events as a hint to re-check sooner.
-  var checking = false, fails = 0;
-  var FAIL_TRIP = 2; // consecutive unreachable results before we show the overlay
+  var checking = false, fails = 0, startedAt = Date.now();
+  var FAIL_TRIP = 3;     // consecutive unreachable results before we show the overlay
+  var GRACE_MS = 8000;   // never show offline during the first few seconds (cold start)
 
+  function markFail() {
+    fails++;
+    if (fails >= FAIL_TRIP && (Date.now() - startedAt) > GRACE_MS) setOffline();
+  }
   function evaluate() {
     if (checking) return;
     if (!(window.portal && typeof window.portal.netPing === 'function')) {
@@ -140,9 +150,9 @@ window.NetStatus = (function () {
       .then(function (r) {
         checking = false;
         if (r && r.reachable) { fails = 0; setOnline(); }
-        else { fails++; if (fails >= FAIL_TRIP) setOffline(); }
+        else markFail();
       })
-      .catch(function () { checking = false; fails++; if (fails >= FAIL_TRIP) setOffline(); });
+      .catch(function () { checking = false; markFail(); });
   }
 
   // ---------------------------------------------------------------- init
