@@ -692,6 +692,9 @@ class SipPhone extends EventEmitter {
       this._regAuthTries = (this._regAuthTries || 0) + 1;
       if (this._regAuthTries > 2) {
         this._clearRegWatch();
+        // Already registered (this was a refresh)? A stale-nonce / transient auth wall
+        // mustn't drop the UI offline mid-call — reset and let the 25s regTimer retry.
+        if (this.registered) { this._regAuthTries = 0; return this.emit('status', 'REGISTER refresh auth retry exhausted — still registered; will retry'); }
         return this.emit('registerFailed', 'auth rejected — check username / auth username / password');
       }
       const h = msg.headers['www-authenticate'] || msg.headers['proxy-authenticate'];
@@ -730,7 +733,17 @@ class SipPhone extends EventEmitter {
       this.emit('status', 'registered (expires ' + granted + 's, refresh ' + Math.round(refreshMs / 1000) + 's)');
       return;
     }
-    if (msg.status >= 400) { this._clearRegWatch(); this.emit('registerFailed', msg.status + ' ' + (msg.reason || '')); }
+    if (msg.status >= 400) {
+      this._clearRegWatch();
+      // A transient error on a REFRESH (a 500 from the trunk, a nonce hiccup, etc.)
+      // must NOT flip the phone to "Offline": we're already registered, the call is
+      // live, and the 25s regTimer + fast-retry recover it. Only surface a failure for
+      // an INITIAL registration. (Previously ANY >=400 emitted registerFailed but left
+      // registered=true, so the following 200 OK didn't re-emit 'registered' and the
+      // UI stayed stuck Offline mid-call — exactly the 500-then-200 in the trace.)
+      if (!this.registered) { this.emit('registerFailed', msg.status + ' ' + (msg.reason || '')); }
+      else { this.emit('status', 'REGISTER refresh got ' + msg.status + ' — ignoring (still registered; regTimer will retry)'); }
+    }
   }
 
   _onInviteResp(msg, cseqH) {
