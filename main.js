@@ -1505,6 +1505,7 @@ ipcMain.handle('native:hangup', () => { if (nativePhone) nativePhone.hangup(); r
 ipcMain.handle('native:dtmf', (_e, d) => { if (nativePhone) nativePhone.sendDtmf(d); return { ok: true }; });
 ipcMain.handle('native:mute', (_e, on) => { if (nativePhone) nativePhone.mute(on); return { ok: true }; });
 ipcMain.handle('native:stop', () => { if (nativePhone) { nativePhone.stop(); nativePhone = null; } return { ok: true }; });
+ipcMain.handle('native:reregister', () => { if (nativePhone && nativePhone.forceRegister) nativePhone.forceRegister(); return { ok: true }; });
 // Outgoing mic audio (Int16 @8k) from the renderer → RTP. Fire-and-forget.
 // Mint a short-lived Deepgram token for the in-app browser captions. The API
 // key lives on the server; the renderer only ever sees the token this returns.

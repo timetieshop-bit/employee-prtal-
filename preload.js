@@ -125,6 +125,7 @@ contextBridge.exposeInMainWorld('portal', {
   nativeDtmf: (d) => ipcRenderer.invoke('native:dtmf', d),
   nativeMute: (on) => ipcRenderer.invoke('native:mute', on),
   nativeStop: () => ipcRenderer.invoke('native:stop'),
+  nativeReRegister: () => ipcRenderer.invoke('native:reregister'),
   nativeMic: (int16) => ipcRenderer.send('native:mic', int16), // Int16Array @8k
 
   // Deepgram live captions for the in-app browser (returns a short-lived token).

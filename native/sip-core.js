@@ -150,6 +150,9 @@ class SipPhone extends EventEmitter {
     this.regTimer = null;
     this._regConfirm = null;   // fast-retry timer for an unconfirmed refresh REGISTER
     this._refreshTries = 0;
+    this._lastRegOk = 0;       // ms timestamp of the last 200 OK to a REGISTER
+    this._lastRecover = 0;     // ms timestamp of the last forced recovery (cooldown)
+    this._supTimer = null;     // supervisor: auto-recovers a stuck/stale registration
     this.pendingAuth = {};  // last auth challenge per method
     // Signalling transport: 'udp' (direct, default) or 'ws' (SIP tunnelled over a
     // secure WebSocket to the VPS bridge, which relays it to the trunk). The ISP
@@ -183,6 +186,8 @@ class SipPhone extends EventEmitter {
   }
   start() {
     this._stopped = false;
+    this._lastRegOk = Date.now();   // grace window before the supervisor may act
+    this._startSupervisor();
     // WS signalling mode: no local SIP UDP socket; connect the secure WebSocket to
     // the bridge and register/ready on open. (Media still opens its own UDP+STUN
     // socket per call in RtpSession, so audio is direct and unaffected.)
@@ -299,7 +304,13 @@ class SipPhone extends EventEmitter {
     // to keep the SERVER's binding alive, not our local flag.
     this._regConfirm = setTimeout(() => {
       this._regConfirm = null;
-      if ((this._refreshTries || 0) >= 4) return; // give up until the next refresh tick
+      if ((this._refreshTries || 0) >= 4) {
+        // This refresh cycle failed outright. Reflect reality in the UI (don't leave a
+        // stale "Ready") — the 25s regTimer keeps soft-retrying and the supervisor will
+        // force a full link recovery if it stays down.
+        if (this.registered) { this.registered = false; this.emit('registerFailed', 'refresh failed — recovering'); }
+        return;
+      }
       this._refreshTries = (this._refreshTries || 0) + 1;
       this.emit('status', 'REGISTER refresh unconfirmed — fast retry ' + this._refreshTries);
       this._regAuthTries = 0;
@@ -308,6 +319,53 @@ class SipPhone extends EventEmitter {
     }, 5000);
   }
   _clearRegConfirm() { if (this._regConfirm) { clearTimeout(this._regConfirm); this._regConfirm = null; } this._refreshTries = 0; }
+
+  // Supervisor: a safety net that guarantees the phone never stays stuck "offline"
+  // waiting for a human to exit + re-login. If no REGISTER has been confirmed (a 200)
+  // for too long — refreshes silently failing, the trunk gone quiet, a wedged nonce,
+  // or a half-dead wss link — it forces a full recovery automatically.
+  _startSupervisor() {
+    if (this._supTimer) return;
+    this._supTimer = setInterval(() => {
+      if (this._stopped || this.cfg.register === false) return;
+      if (this.dialog) return;  // never disturb a live call
+      const sinceOk = Date.now() - (this._lastRegOk || 0);
+      const sinceTry = Date.now() - (this._lastRecover || 0);
+      if (sinceOk > 70000 && sinceTry > 20000) {   // ~70s stale, at most once per 20s
+        this._lastRecover = Date.now();
+        this.emit('status', 'registration stale ' + Math.round(sinceOk / 1000) + 's — auto-recovering');
+        if (this.registered) { this.registered = false; this.emit('registerFailed', 'registration lapsed — recovering'); }
+        this.forceRegister();
+      }
+    }, 15000);
+  }
+  _stopSupervisor() { if (this._supTimer) { clearInterval(this._supTimer); this._supTimer = null; } }
+
+  // Force a fresh registration right now. Used by the supervisor and by the manual
+  // "Re-register" button. In wss mode it rebuilds the link (the strongest recovery,
+  // equivalent to a re-login) unless a call is up, in which case it just re-REGISTERs
+  // over the existing link so the call isn't torn down.
+  forceRegister() {
+    if (this._stopped) return;
+    this._regRetries = 0; this._regAuthTries = 0; this._refreshTries = 0;
+    this._clearRegConfirm();
+    this._lastRecover = Date.now();
+    if (this.wsMode) {
+      if (this.dialog && this.ws && this.ws.readyState === 1) {
+        this.emit('status', 're-registering (call active)'); this._armRegWatchdog(); this.register(); return;
+      }
+      this.emit('status', 're-registering (reconnecting link)…');
+      if (this._wsReconn) { clearTimeout(this._wsReconn); this._wsReconn = null; }
+      try { this.ws && this.ws.close(); } catch (_) {}
+      this.ws = null;
+      this._wsConnect();   // on open → _ready() → register()
+      return;
+    }
+    if (!this.sock) { this.start(); return; }  // UDP mode: restart if the socket is gone
+    this.emit('status', 're-registering…');
+    this._armRegWatchdog();
+    this.register();
+  }
   _send(msg) {
     try {
       if (this.wsMode) {
@@ -328,6 +386,7 @@ class SipPhone extends EventEmitter {
     this.hangup();
     this._clearRegWatch();
     this._clearRegConfirm();
+    this._stopSupervisor();
     if (this.regTimer) clearInterval(this.regTimer);
     if (this._wsReconn) { clearTimeout(this._wsReconn); this._wsReconn = null; }
     // Only un-REGISTER if we actually registered (not in outbound-only mode).
@@ -646,6 +705,7 @@ class SipPhone extends EventEmitter {
     if (msg.status >= 200 && msg.status < 300) {
       this._clearRegWatch();
       this._regAuthTries = 0; this._regRetries = 0;
+      this._lastRegOk = Date.now();   // binding confirmed — reset the supervisor clock
       if (this._regExpires === 0) { this.registered = false; return; }
       if (!this.registered) { this.registered = true; this.emit('registered'); }
       // Honor the lifetime the trunk actually granted (Expires header, or the

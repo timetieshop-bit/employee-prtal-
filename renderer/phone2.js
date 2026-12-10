@@ -229,6 +229,21 @@
     if (v) setStatus('Ready');
   }
   function setStatus(t) { const s = $('phone2-status'); if (s) s.textContent = t; }
+  // Manual recovery: reconnect + re-register right now (for when the trunk binding
+  // lapsed and the phone is stuck "offline"). Starts the phone if it isn't running.
+  let reRegBusy = false;
+  async function reRegister() {
+    if (reRegBusy) return;
+    reRegBusy = true;
+    const btn = $('phone2-register');
+    if (btn) btn.classList.add('spinning');
+    setStatus('Re-registering…');
+    try {
+      if (!nativeStarted) await ensureUA();
+      else await window.portal.nativeReRegister();
+    } catch (_) { setStatus('Re-register failed'); }
+    setTimeout(() => { if (btn) btn.classList.remove('spinning'); reRegBusy = false; }, 4000);
+  }
   // Non-blocking failure banner (NEVER alert() — see note in the event handler).
   let failTimer = null;
   function showFailBanner(msg) {
@@ -308,7 +323,7 @@
     const num = ($('phone2-number').value || '').replace(/[^\d*#+]/g, '');
     if (!num) return;
     await ensureUA();
-    if (!registered) { setStatus('Not ready yet'); return; }
+    if (!registered) { setStatus('Not ready — reconnecting…'); reRegister(); return; }
     showCall(num, 'Calling…');
     if (window.TopCaptions) window.TopCaptions.callStarted(8000, capTap);
     try { await window.NativeAudio.start(); } catch (_) {}
@@ -371,6 +386,7 @@
   $('phone2-mini-mute').addEventListener('click', toggleMute);
   $('phone2-mini-hangup').addEventListener('click', hangup);
   $('phone2-call').addEventListener('click', placeCall);
+  { const rb = $('phone2-register'); if (rb) rb.addEventListener('click', reRegister); }
   $('phone2-hangup').addEventListener('click', hangup);
   $('phone2-mute').addEventListener('click', toggleMute);
   $('phone2-back').addEventListener('click', () => { const el = $('phone2-number'); el.value = el.value.slice(0, -1); });
