@@ -369,92 +369,12 @@ try {
 })();
 
 // ============================================================
-// Global noise cancellation for websites: when the app's gate is ON, route any
-// mic the page requests through a loudness gate before the page receives it, so
-// web dialers / meetings opened in the portal get the same cleaned mic as our
-// phones. Fully fail-safe: any error (or gate OFF) hands back the untouched mic.
+// Noise cancellation is DELIBERATELY NOT wired into websites. It applies only to the
+// three softphones (inbound, Phone 1, Phone 2), which run through their own audio
+// pipeline (InboundAudio / NativeAudio), not this webview. Earlier this preload
+// overrode navigator.mediaDevices.getUserMedia to inject an NC gate into any site
+// that used the mic — but overriding getUserMedia is a tamper signal that bot walls
+// (e.g. Allstate's Akamai sensor) can detect, and websites here are text/forms, not
+// voice, so there is nothing to clean. getUserMedia is now left 100% native on
+// websites, exactly like the standalone test browser that passes cleanly.
 // ============================================================
-(() => {
-  let ipc = null;
-  try { ipc = require('electron').ipcRenderer; } catch (_) { return; }
-  const md = navigator.mediaDevices;
-  if (!md || !md.getUserMedia) return;
-
-  let nc = { on: false, thr: 0 };
-  let applyGum = null; // set below once the install/restore helpers exist
-  try { nc = ipc.sendSync('nc:get') || nc; } catch (_) {}
-  const gates = new Set();
-  try { ipc.on('nc:update', (_e, s) => { nc = s || nc; if (applyGum) applyGum(); gates.forEach((g) => { try { g.update(nc); } catch (_) {} }); }); } catch (_) {}
-
-  // The gate worklet (native rate, pass-through). Same loudness gate the phones
-  // use (env*320 threshold scale, hysteresis), with time constants rate-matched.
-  const workletSrc =
-    "class NCGate extends AudioWorkletProcessor{constructor(){super();this.env=0;this.open=false;this.gain=1;this.ncOn=true;this.ncThr=20;" +
-    "var r=8000/sampleRate;this.rR=1-Math.pow(0.75,r);this.rF=1-Math.pow(0.98,r);this.gO=1-Math.pow(0.9,r);this.gC=1-Math.pow(0.9982,r);" +
-    "this.port.onmessage=function(e){var d=e.data||{};if(typeof d.ncOn==='boolean')this.ncOn=d.ncOn;if(typeof d.ncThr==='number')this.ncThr=Math.max(0,Math.min(100,d.ncThr));}.bind(this);}" +
-    "process(inputs,outputs){var inp=inputs[0],outp=outputs[0];if(!inp||!inp.length||!outp||!outp.length)return true;var inCh=inp[0],n=inCh.length;" +
-    "for(var i=0;i<n;i++){var x=inCh[i],a=x<0?-x:x;this.env+=(a-this.env)*(a>this.env?this.rR:this.rF);var p=this.env*320;" +
-    "if(!this.open&&p>this.ncThr)this.open=true;else if(this.open&&p<this.ncThr*0.7)this.open=false;" +
-    "var t=(!this.ncOn)?1:(this.open?1:0.04);var rt=t>this.gain?this.gO:this.gC;this.gain+=(t-this.gain)*rt;" +
-    "for(var c=0;c<outp.length;c++){var ic=inp[c]||inCh;outp[c][i]=ic[i]*this.gain;}}return true;}}registerProcessor('nc-gate',NCGate);";
-  let workletUrl = null;
-  try { workletUrl = URL.createObjectURL(new Blob([workletSrc], { type: 'application/javascript' })); } catch (_) {}
-
-  // Install the wrapper on MediaDevices.prototype (NOT as an own property of the
-  // instance) and give it a native-looking name + toString, so this doesn't read as a
-  // tampered navigator to bot walls — which was tripping reCAPTCHA on ordinary
-  // searches. Falls back to a plain instance override if the prototype is locked.
-  const gumProto = (window.MediaDevices && MediaDevices.prototype) || Object.getPrototypeOf(md);
-  const origGUM = (gumProto && gumProto.getUserMedia) || md.getUserMedia;
-  if (typeof origGUM !== 'function') return;
-  const wrapped = async function getUserMedia(constraints) {
-    const stream = await origGUM.call(this || md, constraints);
-    try {
-      if (!nc.on || !(nc.thr > 0) || !constraints || !constraints.audio || !workletUrl) return stream;
-      const aTracks = stream.getAudioTracks();
-      if (!aTracks.length) return stream;
-      const AC = window.AudioContext || window.webkitAudioContext;
-      const ctx = new AC();
-      await ctx.audioWorklet.addModule(workletUrl);
-      const src = ctx.createMediaStreamSource(new MediaStream(aTracks));
-      const gate = new AudioWorkletNode(ctx, 'nc-gate');
-      gate.port.postMessage({ ncOn: true, ncThr: nc.thr });
-      const dest = ctx.createMediaStreamDestination();
-      src.connect(gate); gate.connect(dest);
-      const out = dest.stream;
-      stream.getVideoTracks().forEach((t) => out.addTrack(t)); // keep camera untouched
-      const holder = { update: (s) => { try { gate.port.postMessage({ ncOn: !!s.on, ncThr: s.thr }); } catch (_) {} } };
-      gates.add(holder);
-      const cleanup = () => { try { aTracks.forEach((t) => t.stop()); } catch (_) {} try { ctx.close(); } catch (_) {} gates.delete(holder); };
-      const outAudio = out.getAudioTracks()[0];
-      if (outAudio) { const os = outAudio.stop.bind(outAudio); outAudio.stop = function () { try { os(); } catch (_) {} cleanup(); }; }
-      aTracks.forEach((t) => t.addEventListener('ended', cleanup));
-      return out;
-    } catch (_) {
-      return stream; // fail safe: the page always gets a working mic
-    }
-  };
-  // Make the wrapper indistinguishable from the native method.
-  try { Object.defineProperty(wrapped, 'toString', { value: () => 'function getUserMedia() { [native code] }', configurable: true, writable: true }); } catch (_) {}
-
-  // Only REPLACE the native getUserMedia while noise-cancellation is actually ON.
-  // With NC off — the default, and the case on ordinary sites like the insurance
-  // portals — the real native method is left completely untouched, so a page that
-  // probes getUserMedia (via Function.prototype.toString.call, name/length, etc.)
-  // sees the genuine native function and nothing reads as a tampered navigator. This
-  // is what was tripping the bot walls: the wrapper was installed on every page even
-  // when it did nothing. NC still works — the wrapper goes in the moment NC turns on.
-  let gumWrapped = false;
-  const installGum = () => {
-    if (gumWrapped) return;
-    try { Object.defineProperty(gumProto, 'getUserMedia', { value: wrapped, writable: true, enumerable: false, configurable: true }); gumWrapped = true; }
-    catch (_) { try { md.getUserMedia = wrapped; gumWrapped = true; } catch (__) {} }
-  };
-  const restoreGum = () => {
-    if (!gumWrapped) return;
-    try { Object.defineProperty(gumProto, 'getUserMedia', { value: origGUM, writable: true, enumerable: false, configurable: true }); gumWrapped = false; }
-    catch (_) { try { md.getUserMedia = origGUM; gumWrapped = false; } catch (__) {} }
-  };
-  applyGum = () => { if (nc.on && nc.thr > 0) installGum(); else restoreGum(); };
-  applyGum(); // native unless NC is already on for this session
-})();

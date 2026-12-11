@@ -3,8 +3,9 @@
 // Scope:
 //   • Inbound phone   → InboundAudio.setNoiseCancel  (mic-worklet gate @8k)
 //   • Phone 1 / 2     → NativeAudio.setNoiseCancel    (same mic-worklet gate)
-//   • Any in-app site → main process broadcasts the setting to the webview preload,
-//                       which gates getUserMedia with an inlined 'nc-gate' worklet.
+// NOTE: NC is intentionally NOT applied to in-app websites anymore. Overriding a
+// site's getUserMedia was a bot-detection tamper signal (it broke Allstate), and the
+// sites used here are text/forms, not voice. NC is phones-only.
 //
 // This module is the single source of truth for { on, threshold }. The threshold is
 // 0–100 = the line on the mic meter (same scale the gate uses: env*320). 0 = off.
@@ -32,7 +33,8 @@ window.NoiseControl = (function () {
   function apply() {
     try { window.InboundAudio && window.InboundAudio.setNoiseCancel(state.on, state.thr); } catch (_) {}
     try { window.NativeAudio && window.NativeAudio.setNoiseCancel(state.on, state.thr); } catch (_) {}
-    try { window.portal && window.portal.ncSet && window.portal.ncSet(state.on, state.thr); } catch (_) {} // → main → webview pages
+    // NC is phones-only now — deliberately NOT broadcast to in-app websites (overriding
+    // their getUserMedia tripped Allstate's bot wall).
     for (const fn of subs) { try { fn({ ...state }); } catch (_) {} }
     paintButton();
   }
