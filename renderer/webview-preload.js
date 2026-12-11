@@ -8,7 +8,12 @@
 // A marker so a web page can tell it is running inside the Employee Portal and
 // adapt (e.g. open a URL as an in-app tab via window.open(httpsUrl) instead of
 // the blank-first popup trick, which the portal turns into a separate window).
-try { window.__EP_APP = true; window.__EMPLOYEE_PORTAL = true; } catch (_) {}
+// Non-enumerable so a page can still check them by name, but they don't show up when
+// a bot-detector enumerates window's own properties looking for anomalies.
+try {
+  Object.defineProperty(window, '__EP_APP', { value: true, enumerable: false, configurable: true });
+  Object.defineProperty(window, '__EMPLOYEE_PORTAL', { value: true, enumerable: false, configurable: true });
+} catch (_) { try { window.__EP_APP = true; window.__EMPLOYEE_PORTAL = true; } catch (__) {} }
 
 // ============================================================
 // Browser-fidelity normalization
@@ -376,9 +381,10 @@ try { window.__EP_APP = true; window.__EMPLOYEE_PORTAL = true; } catch (_) {}
   if (!md || !md.getUserMedia) return;
 
   let nc = { on: false, thr: 0 };
+  let applyGum = null; // set below once the install/restore helpers exist
   try { nc = ipc.sendSync('nc:get') || nc; } catch (_) {}
   const gates = new Set();
-  try { ipc.on('nc:update', (_e, s) => { nc = s || nc; gates.forEach((g) => { try { g.update(nc); } catch (_) {} }); }); } catch (_) {}
+  try { ipc.on('nc:update', (_e, s) => { nc = s || nc; if (applyGum) applyGum(); gates.forEach((g) => { try { g.update(nc); } catch (_) {} }); }); } catch (_) {}
 
   // The gate worklet (native rate, pass-through). Same loudness gate the phones
   // use (env*320 threshold scale, hysteresis), with time constants rate-matched.
@@ -430,9 +436,25 @@ try { window.__EP_APP = true; window.__EMPLOYEE_PORTAL = true; } catch (_) {}
   };
   // Make the wrapper indistinguishable from the native method.
   try { Object.defineProperty(wrapped, 'toString', { value: () => 'function getUserMedia() { [native code] }', configurable: true, writable: true }); } catch (_) {}
-  try {
-    Object.defineProperty(gumProto, 'getUserMedia', { value: wrapped, writable: true, enumerable: false, configurable: true });
-  } catch (_) {
-    try { md.getUserMedia = wrapped; } catch (_) {}
-  }
+
+  // Only REPLACE the native getUserMedia while noise-cancellation is actually ON.
+  // With NC off — the default, and the case on ordinary sites like the insurance
+  // portals — the real native method is left completely untouched, so a page that
+  // probes getUserMedia (via Function.prototype.toString.call, name/length, etc.)
+  // sees the genuine native function and nothing reads as a tampered navigator. This
+  // is what was tripping the bot walls: the wrapper was installed on every page even
+  // when it did nothing. NC still works — the wrapper goes in the moment NC turns on.
+  let gumWrapped = false;
+  const installGum = () => {
+    if (gumWrapped) return;
+    try { Object.defineProperty(gumProto, 'getUserMedia', { value: wrapped, writable: true, enumerable: false, configurable: true }); gumWrapped = true; }
+    catch (_) { try { md.getUserMedia = wrapped; gumWrapped = true; } catch (__) {} }
+  };
+  const restoreGum = () => {
+    if (!gumWrapped) return;
+    try { Object.defineProperty(gumProto, 'getUserMedia', { value: origGUM, writable: true, enumerable: false, configurable: true }); gumWrapped = false; }
+    catch (_) { try { md.getUserMedia = origGUM; gumWrapped = false; } catch (__) {} }
+  };
+  applyGum = () => { if (nc.on && nc.thr > 0) installGum(); else restoreGum(); };
+  applyGum(); // native unless NC is already on for this session
 })();
