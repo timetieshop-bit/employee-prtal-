@@ -1070,6 +1070,27 @@ if (!app.requestSingleInstanceLock()) {
   });
 }
 
+// Clear ONLY the anti-bot (Akamai / Shape / PerimeterX) cookies from the work browser
+// on each startup, so every login begins a FRESH bot handshake instead of re-using a
+// stale/"challenged" cookie left over from the previous session. That stale cookie was
+// what broke sites like Allstate after a re-login (first session worked, the persisted
+// cookie then kept getting blocked). These are bot-management cookies only — NOT auth
+// cookies — so no site logins are lost; they simply regenerate on the next visit.
+async function clearWorkBotCookies() {
+  try {
+    const ws = session.fromPartition('persist:work');
+    const BOT = new Set(['_abck', 'bm_sz', 'ak_bmsc', 'bm_mi', 'bm_sv', 'bm_s', 'bm_lso', 'reese84', '_px', '_pxvid', '_pxhd', '_pxde']);
+    const all = await ws.cookies.get({});
+    for (const c of all) {
+      if (!BOT.has(c.name)) continue;
+      const host = (c.domain || '').replace(/^\./, '');
+      if (!host) continue;
+      const url = (c.secure ? 'https://' : 'http://') + host + (c.path || '/');
+      try { await ws.cookies.remove(url, c.name); } catch (_) {}
+    }
+  } catch (_) {}
+}
+
 app.whenReady().then(async () => {
   if (!app.hasSingleInstanceLock()) return; // this is a duplicate instance; it's already quitting
   // Upload any crash a previous run saved locally but couldn't send before it died.
@@ -1158,6 +1179,7 @@ app.whenReady().then(async () => {
     return !DENY_PERMS.has(perm);
   });
 
+  await clearWorkBotCookies(); // fresh anti-bot handshake each login (fixes Allstate re-login block)
   createWindow();
 
   // Check for an update BEFORE login. If a newer build is published, it downloads
