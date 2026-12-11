@@ -16,6 +16,27 @@ try {
 } catch (_) { try { window.__EP_APP = true; window.__EMPLOYEE_PORTAL = true; } catch (__) {} }
 
 // ============================================================
+// SharedArrayBuffer sanity (THE big one that blocked Allstate).
+// The app force-enables SAB app-wide via the 'SharedArrayBuffer' feature switch (its
+// softphone audio needs it) — but that also exposes window.SharedArrayBuffer inside
+// these embedded websites even though they are NOT cross-origin isolated. In a real
+// Chrome/Edge, SharedArrayBuffer ONLY exists when self.crossOriginIsolated === true;
+// SAB present + crossOriginIsolated false is an impossible combo and a hard bot
+// signal (exactly what the standalone test browser, which lacks this switch, never
+// shows). So on a non-isolated page we remove SharedArrayBuffer, making the site see
+// precisely what normal Chrome exposes. Runs FIRST, before any page/sensor script.
+// The app's own renderer (phones) is unaffected — this preload only runs in webviews.
+try {
+  if (!self.crossOriginIsolated && typeof SharedArrayBuffer !== 'undefined') {
+    let gone = false;
+    try { gone = delete window.SharedArrayBuffer; } catch (_) {}
+    if (!gone || typeof window.SharedArrayBuffer !== 'undefined') {
+      try { Object.defineProperty(window, 'SharedArrayBuffer', { get: () => undefined, configurable: true }); } catch (_) {}
+    }
+  }
+} catch (_) {}
+
+// ============================================================
 // Browser-fidelity normalization
 // The embedded browser is driven by a human agent, but Electron leaks a few JS
 // signals (Electron brands in navigator.userAgentData, no window.chrome, empty
