@@ -237,6 +237,7 @@ class InboundPhone extends EventEmitter {
   // reconnection re-registers on open), so a transient link drop is never fatal.
   _alive() { return !this._stopped && (this.mode === 'ws' ? true : !!this.sock); }
   start() {
+    this._startCallWatch();
     this.mode = (this.cfg.wssUrl && /^wss?:\/\//i.test(this.cfg.wssUrl)) ? 'ws' : 'udp';
     if (this.mode === 'ws') {
       this._wsRinfo = { address: this.cfg.serviceHost, port: this.cfg.servicePort };
@@ -260,7 +261,17 @@ class InboundPhone extends EventEmitter {
     try { ws = new WS(url, 'sip', { handshakeTimeout: 12000, perMessageDeflate: false }); }
     catch (e) { this._wsRetry(); return; }
     this.ws = ws;
-    ws.on('open', () => { this.emit('status', 'wss connected'); this.register(); });
+    ws.on('open', () => {
+      this.emit('status', 'wss connected'); this.register();
+      // If a live call was in progress when the link dropped, make sure its audio
+      // actually resumes after the reconnect. If it doesn't within 8s, the call is
+      // orphaned (it died while we were offline, and the server BYE never reached us)
+      // — clear it so the phone doesn't sit falsely "busy" and 486 every new call.
+      if (this._wasConnected && this.call && this.call.answered && !this.call.onhold) {
+        this.call._reconnCheckAt = Date.now() + 8000;
+      }
+      this._wasConnected = true;
+    });
     ws.on('message', (data) => { try { this._onMsg(data.toString('utf8'), this._wsRinfo); } catch (_) {} });
     ws.on('error', () => {}); // 'close' always follows; retry is handled there
     ws.on('close', () => {
@@ -279,6 +290,7 @@ class InboundPhone extends EventEmitter {
     if (this._regConfirm) { clearTimeout(this._regConfirm); this._regConfirm = null; }
     if (this._kaTimer) { clearInterval(this._kaTimer); this._kaTimer = null; }
     if (this._wsReconnTimer) { clearTimeout(this._wsReconnTimer); this._wsReconnTimer = null; }
+    this._stopCallWatch();
     this._stopped = true;
     try { this.register(0); } catch (_) {}
     if (this.call) { try { this.hangup(); } catch (_) {} }
@@ -432,14 +444,25 @@ class InboundPhone extends EventEmitter {
 
   // ---- incoming call (INVITE from the service) ----
   _onInvite(msg, rinfo) {
-    if (this.call) { this._respond(msg, rinfo, 486, 'Busy Here'); return; } // already on a call
+    const cur = this.call;
+    if (cur) {
+      // Already on a LIVE call → genuinely busy, reject with 486. But a leftover that
+      // never got cleaned up — answered yet silent for 45s+, or a never-answered ring
+      // older than 60s — is a ghost (a prior call died without a clean BYE). Clear it
+      // and take THIS call instead of 486-ing every new call forever (the stuck-busy
+      // "agent never gets calls" bug).
+      const silent = cur.answered && cur.rtp && !cur.onhold && (Date.now() - Math.max(cur.rtp.lastArr || 0, cur.answeredAt || 0)) > 45000;
+      const staleRing = !cur.answered && cur.startedAt && (Date.now() - cur.startedAt) > 60000;
+      if (silent || staleRing) { try { this.emit('status', 'clearing ghost call to accept a new one'); this._endLocal('stale-replaced'); } catch (_) {} }
+      else { this._respond(msg, rinfo, 486, 'Busy Here'); return; }
+    }
     const offer = parseSdp(msg.body);
     if (!offer) { this._respond(msg, rinfo, 488, 'Not Acceptable Here'); return; }
     const caller = (msg.headers['x-caller'] || '').trim() || ((/sip:([^@]+)@/.exec(msg.headers['from'] || '') || [])[1] || 'unknown');
     let via = '';
     try { via = decodeURIComponent((msg.headers['x-via-name'] || '').trim()); } catch (_) { via = (msg.headers['x-via-name'] || '').trim(); }
     this.call = {
-      callId: msg.headers['call-id'], inviteReq: msg, rinfo,
+      callId: msg.headers['call-id'], inviteReq: msg, rinfo, startedAt: Date.now(),
       fromHdr: msg.headers['from'], toHdr: msg.headers['to'], cseqHdr: msg.headers['cseq'], viaHdr: msg.headers['via'],
       toTag: rnd(6), offer, rtp: null, answered: false, caller, via, muted: false, onhold: false, infoCseq: 1,
     };
@@ -453,7 +476,7 @@ class InboundPhone extends EventEmitter {
       rtp.setRemote(c.offer.ip, c.offer.port, c.offer.payload);
       rtp.onPcm = (pcm) => this.emit('audio', pcm);
       rtp.onStat = (s) => this.emit('netstat', s); // periodic network-jitter report
-      c.rtp = rtp; c.answered = true;
+      c.rtp = rtp; c.answered = true; c.answeredAt = Date.now();
       const pt = c.offer.payload === 8 ? 8 : 0;
       const map = pt === 8 ? 'a=rtpmap:8 PCMA/8000' : 'a=rtpmap:0 PCMU/8000';
       const sdp = ['v=0', `o=- ${Date.now()} ${Date.now()} IN IP4 ${this.localIp}`, 's=-', `c=IN IP4 ${this.localIp}`, 't=0 0', `m=audio ${rtp.localPort} RTP/AVP ${pt} 101`, map, 'a=rtpmap:101 telephone-event/8000', 'a=sendrecv', ''].join('\r\n');
@@ -501,6 +524,36 @@ class InboundPhone extends EventEmitter {
     this._send(lines.join('\r\n'));
   }
   _endLocal(why) { const c = this.call; if (!c) return; if (c.rtp) c.rtp.close(); this.call = null; this.emit('ended', { reason: why }); }
+
+  // Media watchdog — self-heals a STUCK call. `this.call` is only cleared on a clean
+  // end (BYE / hangup / cancel). If a call dies without that — the agent's net drops
+  // mid-call, the wss reconnects, and the server's BYE never lands — `this.call` stays
+  // set and the phone answers every future INVITE with 486 Busy Here (the "agent is
+  // active but never gets calls" bug). This releases a call whose media has clearly
+  // stopped. A held call legitimately receives no RTP, so it is left alone (the agent
+  // clears it by resuming or hanging up).
+  _startCallWatch() {
+    if (this._callWatch) return;
+    this._callWatch = setInterval(() => {
+      const c = this.call;
+      if (!c || !c.answered || !c.rtp) return;
+      const quiet = Date.now() - Math.max(c.rtp.lastArr || 0, c.answeredAt || 0);
+      if (!c.onhold && quiet > 45000) {
+        this.emit('status', 'call media silent ' + Math.round(quiet / 1000) + 's — clearing dead call');
+        this._endLocal('media-timeout');
+        return;
+      }
+      // Faster path armed by a reconnect: no audio 8s after the link came back = dead.
+      if (c._reconnCheckAt && Date.now() >= c._reconnCheckAt) {
+        c._reconnCheckAt = 0;
+        if (!c.onhold && (Date.now() - Math.max(c.rtp.lastArr || 0, c.answeredAt || 0)) > 8000) {
+          this.emit('status', 'no audio after link reconnect — clearing dead call');
+          this._endLocal('stale-after-reconnect');
+        }
+      }
+    }, 2000);
+  }
+  _stopCallWatch() { if (this._callWatch) { clearInterval(this._callWatch); this._callWatch = null; } }
 
   _respond(req, rinfo, code, reason, extra) {
     const lines = [
