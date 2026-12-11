@@ -52,20 +52,13 @@ try {
     const def = (obj, prop, getter) => {
       try { Object.defineProperty(obj, prop, { get: getter, configurable: true }); } catch (_) {}
     };
-    // Install a navigator signal on the INSTANCE (an own accessor that shadows the
-    // native prototype getter — this ALWAYS succeeds, because navigator is an
-    // ordinary extensible object) AND, as a bonus, on the prototype. Defining ONLY
-    // on Navigator.prototype is unreliable: if that native accessor is ever made
-    // non-configurable — a page served from bfcache/disk on relogin, or an anti-bot
-    // script that locks the prototype after reading it — the redefine is silently
-    // rejected (swallowed below) and the page falls back to the NATIVE value
-    // (navigator.webdriver === true, Electron userAgentData brands, etc.). The
-    // instance accessor never has that problem. This is the single difference from
-    // the standalone proxy-test browser, which defines on the instance and passes
-    // every time; the fingerprint dumps showed this app alternating between the
-    // spoofed values (prototype redefine succeeded) and raw natives (it was
-    // rejected). Defining on the instance makes it deterministic.
-    const defNav = (prop, getter) => { def(navigator, prop, getter); def(Navigator.prototype, prop, getter); };
+    // Install navigator signals on Navigator.prototype ONLY — exactly where real
+    // Chrome keeps them. Defining them as OWN properties of the navigator instance
+    // (an earlier attempt) is itself a bot tell: real Chrome has no own 'webdriver'
+    // on the instance, so an instance copy makes navigator.hasOwnProperty('webdriver')
+    // true and flips the intoli "WebDriver" test to "present (failed)". Prototype
+    // placement matches a genuine browser and passes.
+    const defNav = (prop, getter) => { def(Navigator.prototype, prop, getter); };
     const ua = navigator.userAgent || '';
     const m = ua.match(/Chrome\/(\d+)\.(\d+)\.(\d+)\.(\d+)/);
     const major = (m && m[1]) || (ua.match(/Chrome\/(\d+)/) || [])[1] || '126';
@@ -168,17 +161,6 @@ try {
       if (window.WebGL2RenderingContext) patchGL(WebGL2RenderingContext.prototype);
     } catch (_) {}
 
-    // Re-assert the two highest-signal flags (webdriver, userAgentData) on the
-    // instance a few times, very early, so they survive a page that deletes our
-    // own property or restores the native prototype accessor before fingerprinting.
-    // Cheap, idempotent, and only touches the navigator instance.
-    const reassert = () => {
-      try { def(navigator, 'webdriver', () => false); } catch (_) {}
-      try { def(navigator, 'userAgentData', () => uaData); } catch (_) {}
-    };
-    try { Promise.resolve().then(reassert); } catch (_) {}
-    try { requestAnimationFrame(reassert); } catch (_) {}
-    try { setTimeout(reassert, 0); } catch (_) {}
   } catch (_) {}
 })();
 

@@ -37,7 +37,18 @@ app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
 // cross-origin resources and break agents' web pages. SAB lets us hand inbound call
 // audio to the speaker worklet through shared memory, off the busy renderer main
 // thread — the fix for the intermittent playback distortion.
-app.commandLine.appendSwitch('enable-features', 'SharedArrayBuffer');
+//
+// *** 0.9.131 DIAGNOSTIC: temporarily DISABLED. ***
+// This switch exposes SharedArrayBuffer inside every embedded webview page AND its
+// cross-origin iframes even though they are NOT crossOriginIsolated — a combination
+// that is impossible in real Chrome and a hard Akamai/Allstate bot signal. Akamai
+// runs its sensor in an iframe, where our top-frame SAB-hide never reaches. The
+// standalone proxy-test browser (which works on Allstate) does NOT set this switch.
+// Turning it off here is the decisive test: if Allstate + the on-page chat work with
+// it off, SAB-in-iframe was the cause, and SAB is restored for the phones via a
+// renderer-only isolation path (so it never leaks to webview pages). Inbound call
+// audio may distort while this is off.
+// app.commandLine.appendSwitch('enable-features', 'SharedArrayBuffer');
 
 // Absolute path to the preload injected into every embedded-browser page.
 // Enforces clipboard isolation before any page script runs.
