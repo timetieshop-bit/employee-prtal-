@@ -377,19 +377,36 @@ function fmtMin(min) {
 // ---------- Open-tab persistence (restore the workspace on next login) ----------
 let loggedInUser = '';
 function tabsKey() { return 'openTabs:' + loggedInUser; }
+// An anti-bot "honeypot" trap URL must never be persisted or restored. When a site
+// (e.g. Allstate/Akamai) decides a session looks automated, it redirects the page
+// to a dead trap such as https://data.allstate.com/529001/robots.txt?x=<bank>#hashish.
+// did-navigate then captures that trap as the tab's URL; if we save it, the NEXT
+// login reopens the trap directly and the tab is stuck before it ever loads a real
+// page ("works on a fresh compile, broken after relogin"). A robots.txt file is
+// never a page a human browses to, so treat any robots.txt navigation as a trap.
+function isTrapUrl(u) {
+  try {
+    const p = new URL(u).pathname.toLowerCase();
+    return p === '/robots.txt' || p.endsWith('/robots.txt');
+  } catch (_) { return false; }
+}
 function persistTabs() {
   if (!loggedInUser) return;
   try {
     // Only ordinary web tabs — never the protected (server-assigned sheet) tabs,
-    // whose URLs are resolved per-session and must stay hidden.
-    const urls = tabs.filter((t) => !t.protected && t.url && /^https?:/i.test(t.url)).map((t) => t.url);
+    // whose URLs are resolved per-session and must stay hidden — and never a trap.
+    const urls = tabs
+      .filter((t) => !t.protected && t.url && /^https?:/i.test(t.url) && !isTrapUrl(t.url))
+      .map((t) => t.url);
     localStorage.setItem(tabsKey(), JSON.stringify(urls.slice(0, 15)));
   } catch (_) {}
 }
 function restoreTabs() {
   let urls = [];
   try { urls = JSON.parse(localStorage.getItem(tabsKey()) || '[]') || []; } catch (_) {}
-  urls = (Array.isArray(urls) ? urls : []).filter((u) => /^https?:/i.test(u)).slice(0, 15);
+  urls = (Array.isArray(urls) ? urls : [])
+    .filter((u) => /^https?:/i.test(u) && !isTrapUrl(u))
+    .slice(0, 15);
   if (urls.length) urls.forEach((u, i) => createTab(u, i === 0));
   else createTab(HOME_URL);
 }

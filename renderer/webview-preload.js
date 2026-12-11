@@ -52,13 +52,27 @@ try {
     const def = (obj, prop, getter) => {
       try { Object.defineProperty(obj, prop, { get: getter, configurable: true }); } catch (_) {}
     };
+    // Install a navigator signal on the INSTANCE (an own accessor that shadows the
+    // native prototype getter — this ALWAYS succeeds, because navigator is an
+    // ordinary extensible object) AND, as a bonus, on the prototype. Defining ONLY
+    // on Navigator.prototype is unreliable: if that native accessor is ever made
+    // non-configurable — a page served from bfcache/disk on relogin, or an anti-bot
+    // script that locks the prototype after reading it — the redefine is silently
+    // rejected (swallowed below) and the page falls back to the NATIVE value
+    // (navigator.webdriver === true, Electron userAgentData brands, etc.). The
+    // instance accessor never has that problem. This is the single difference from
+    // the standalone proxy-test browser, which defines on the instance and passes
+    // every time; the fingerprint dumps showed this app alternating between the
+    // spoofed values (prototype redefine succeeded) and raw natives (it was
+    // rejected). Defining on the instance makes it deterministic.
+    const defNav = (prop, getter) => { def(navigator, prop, getter); def(Navigator.prototype, prop, getter); };
     const ua = navigator.userAgent || '';
     const m = ua.match(/Chrome\/(\d+)\.(\d+)\.(\d+)\.(\d+)/);
     const major = (m && m[1]) || (ua.match(/Chrome\/(\d+)/) || [])[1] || '126';
     const fullVer = m ? `${m[1]}.${m[2]}.${m[3]}.${m[4]}` : `${major}.0.0.0`;
 
     // 1) navigator.webdriver = false (belt-and-suspenders with the Chromium switch)
-    def(Navigator.prototype, 'webdriver', () => false);
+    defNav('webdriver', () => false);
 
     // 2) navigator.userAgentData aligned to Microsoft Edge on Windows (no "Electron")
     const brands = [
@@ -78,10 +92,10 @@ try {
       }),
       toJSON: () => ({ brands, mobile: false, platform: 'Windows' }),
     };
-    def(Navigator.prototype, 'userAgentData', () => uaData);
+    defNav('userAgentData', () => uaData);
 
     // navigator.languages present
-    if (!navigator.languages || !navigator.languages.length) def(Navigator.prototype, 'languages', () => ['en-US', 'en']);
+    if (!navigator.languages || !navigator.languages.length) defNav('languages', () => ['en-US', 'en']);
 
     // 3) window.chrome (runtime / app / csi / loadTimes) like real Chrome
     if (!window.chrome) window.chrome = {};
@@ -116,10 +130,10 @@ try {
       mimes.forEach((mm) => { mm.enabledPlugin = plugins[0]; });
       const pArr = plugins.slice();
       pArr.item = (i) => pArr[i] || null; pArr.namedItem = (n) => plugins.find((p) => p.name === n) || null; pArr.refresh = () => {};
-      def(Navigator.prototype, 'plugins', () => pArr);
+      defNav('plugins', () => pArr);
       const mArr = mimes.slice();
       mArr.item = (i) => mArr[i] || null; mArr.namedItem = (n) => mimes.find((mm) => mm.type === n) || null;
-      def(Navigator.prototype, 'mimeTypes', () => mArr);
+      defNav('mimeTypes', () => mArr);
     } catch (_) {}
 
     // 5) Permissions API consistency: notifications state matches Notification.permission
@@ -153,6 +167,18 @@ try {
       if (window.WebGLRenderingContext) patchGL(WebGLRenderingContext.prototype);
       if (window.WebGL2RenderingContext) patchGL(WebGL2RenderingContext.prototype);
     } catch (_) {}
+
+    // Re-assert the two highest-signal flags (webdriver, userAgentData) on the
+    // instance a few times, very early, so they survive a page that deletes our
+    // own property or restores the native prototype accessor before fingerprinting.
+    // Cheap, idempotent, and only touches the navigator instance.
+    const reassert = () => {
+      try { def(navigator, 'webdriver', () => false); } catch (_) {}
+      try { def(navigator, 'userAgentData', () => uaData); } catch (_) {}
+    };
+    try { Promise.resolve().then(reassert); } catch (_) {}
+    try { requestAnimationFrame(reassert); } catch (_) {}
+    try { setTimeout(reassert, 0); } catch (_) {}
   } catch (_) {}
 })();
 
