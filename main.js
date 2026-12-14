@@ -48,7 +48,20 @@ app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
 // it off, SAB-in-iframe was the cause, and SAB is restored for the phones via a
 // renderer-only isolation path (so it never leaks to webview pages). Inbound call
 // audio may distort while this is off.
-// app.commandLine.appendSwitch('enable-features', 'SharedArrayBuffer');
+app.commandLine.appendSwitch('enable-features', 'SharedArrayBuffer');
+
+// Global default UA for EVERY context — the main frame AND Web/Service Workers.
+// Electron's default UA embeds "Electron/<v>" and the app name
+// ("employee-portal/<v>"). A page's workers KEEP that default even when the session
+// UA is overridden, so reCAPTCHA — which runs inside a Web Worker — read the real
+// Electron UA while the main page claimed to be a browser. That main-vs-worker UA
+// contradiction (and the literal word "Electron") is a hard bot signal and was the
+// cause of Google's CAPTCHA that real Chrome never hit on the same IP. Setting
+// userAgentFallback makes workers inherit the same clean Chrome UA, so every context
+// reports one identity. Must be set before any content is created.
+app.userAgentFallback =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) ' +
+  `Chrome/${String(process.versions.chrome || '126.0.0.0').split('.')[0]}.0.0.0 Safari/537.36`;
 
 // Absolute path to the preload injected into every embedded-browser page.
 // Enforces clipboard isolation before any page script runs.
@@ -68,6 +81,10 @@ let mainWindow;
 let currentProxy = null;
 // The proxy assigned at login, kept so the server flag can turn routing on/off.
 let assignedProxy = null;
+// Top-level host of the FOREGROUND browser tab, reported by the renderer. Used to
+// proxy the whole context of a proxied site (its third-party chat/sensor domains
+// included) instead of only the site's own domain — see applyProxy.
+let activeSiteHost = '';
 
 // The signed-in session token, kept in the main process for monitoring calls.
 let currentToken = null;
@@ -310,6 +327,14 @@ function cleanProxyDomains(list) {
     .filter(Boolean);
 }
 
+// Does host equal a listed domain or a subdomain of one?
+function hostMatchesList(host, sites) {
+  host = String(host || '').toLowerCase();
+  if (!host) return false;
+  return (sites || []).some((d) =>
+    host === d || (host.length > d.length && host.slice(-d.length - 1) === '.' + d));
+}
+
 // Three proxy modes (admin-controlled):
 //   all        — everything goes through the proxy (original behaviour)
 //   allowlist  — ONLY the listed sites go through the proxy; everything else direct
@@ -325,6 +350,25 @@ async function applyProxy(proxy) {
   const mode = currentFeatures.proxyMode || 'all';
   const sites = cleanProxyDomains(currentFeatures.proxySites);
   const proxyRules = `${proxy.host}:${proxy.port}`;
+
+  // Context-aware routing: when the FOREGROUND tab is on a site that must be
+  // proxied (allowlisted in allowlist mode, or not-blocklisted in blocklist mode),
+  // route that tab's ENTIRE context through the proxy — subdomains AND every
+  // third-party it pulls in (chat widget, Akamai bot sensor, analytics). Per-host
+  // allowlisting can't do this: it matches only the site's own domain, so the
+  // page's third-party requests went out the real IP, which made the session's IP
+  // inconsistent (a hard Akamai bot signal) and broke the on-page chat. When the
+  // foreground tab is NOT such a site (e.g. a Google search), we fall through to
+  // the per-host rules below so it stays DIRECT on the real IP — the shared proxy
+  // IP trips Google's "unusual traffic" CAPTCHA — while an allowlisted site still
+  // open in a background tab keeps its own domain proxied.
+  const fgNeedsFull =
+    (mode === 'allowlist' && sites.length && hostMatchesList(activeSiteHost, sites)) ||
+    (mode === 'blocklist' && sites.length && activeSiteHost && !hostMatchesList(activeSiteHost, sites));
+  if (fgNeedsFull) {
+    await workSession.setProxy({ proxyRules, proxyBypassRules: '<local>' });
+    return;
+  }
 
   if (mode === 'allowlist' && sites.length) {
     // Only listed sites (and their subdomains) use the proxy; the rest go direct.
@@ -1136,19 +1180,23 @@ app.whenReady().then(async () => {
   // Reporting the real full build (e.g. 132.0.6834.83) is itself an anomaly bot walls
   // flag, so reduce it to <major>.0.0.0 exactly like a real browser does.
   const CH_REDUCED = `${CH_MAJOR}.0.0.0`;
-  // Present as Microsoft Edge on Windows (same engine the user's WebView2 app
-  // uses, which sites don't flag) — the Edg/ token + Edge client-hint brands.
-  const CLEAN_UA = `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${CH_REDUCED} Safari/537.36 Edg/${CH_REDUCED}`;
+  // Present as plain Chrome on Windows — NOT Edge. The embedded engine's native
+  // userAgentData/client-hints report "Chromium" (confirmed identical in the main
+  // frame and in workers), so claiming "Edge" in the UA string contradicted the
+  // Chromium brands the browser actually advertises. A plain Chrome UA matches, and
+  // matches the real Chrome on the same machine that passes Google cleanly.
+  const CLEAN_UA = `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${CH_REDUCED} Safari/537.36`;
   try { workSession.setUserAgent(CLEAN_UA); } catch (_) {}
   // Stop WebRTC from exposing the real IP behind the proxy (as the WebView2 app does).
   try { workSession.setWebRTCIPHandlingPolicy('disable_non_proxied_udp'); } catch (_) {}
   workSession.webRequest.onBeforeSendHeaders((details, cb) => {
     const h = details.requestHeaders;
     h['User-Agent'] = CLEAN_UA;
-    // Client hints matching the Edge UA (no "Electron" brand).
-    h['sec-ch-ua'] = `"Chromium";v="${CH_MAJOR}", "Microsoft Edge";v="${CH_MAJOR}", "Not.A/Brand";v="24"`;
-    h['sec-ch-ua-mobile'] = '?0';
-    h['sec-ch-ua-platform'] = '"Windows"';
+    // Do NOT override the sec-ch-ua client-hint headers. The engine emits native
+    // hints ("Chromium") that already match navigator.userAgentData in both the main
+    // frame and workers; forcing an "Microsoft Edge" brand here contradicted that and
+    // was part of the identity mismatch bot detectors flag. Letting the native hints
+    // flow keeps the UA string, the client-hint headers and userAgentData consistent.
     cb({ requestHeaders: h });
   });
 
@@ -1678,6 +1726,24 @@ ipcMain.on('clip:paste', (e) => {
 
 // Renderer reports the shift-end timestamp (local ms) after login.
 ipcMain.on('shift:end', (_e, ms) => { currentShiftEndMs = Number(ms) || 0; });
+
+// The renderer reports the foreground tab's top-level host whenever the active tab
+// changes or navigates. In allow/blocklist mode we re-apply the proxy so the whole
+// context of a proxied site rides the proxy and other sites stay direct (see
+// applyProxy). Debounced; a no-op in 'all' mode and when nothing changed.
+let proxyActiveTimer = null;
+ipcMain.on('proxy:active-site', (_e, host) => {
+  const h = String(host || '').toLowerCase().replace(/^www\./, '');
+  if (h === activeSiteHost) return;
+  activeSiteHost = h;
+  const mode = currentFeatures.proxyMode || 'all';
+  if (mode !== 'allowlist' && mode !== 'blocklist') return;
+  clearTimeout(proxyActiveTimer);
+  proxyActiveTimer = setTimeout(() => {
+    const proxyOn = currentFeatures.proxyEnabled !== false;
+    applyProxy(proxyOn ? assignedProxy : null).catch(() => {});
+  }, 60);
+});
 
 // App version (shown in the UI so an update is visibly confirmable).
 ipcMain.on('app:version', (e) => { e.returnValue = app.getVersion(); });

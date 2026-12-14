@@ -476,13 +476,13 @@ function createTab(url = HOME_URL, activate = true, opts = {}) {
   });
   view.addEventListener('did-navigate', (e) => {
     tab.url = e.url;
-    if (id === activeId) { applyAddrForTab(tab); refreshStar(); updateBookmarksBar(); }
+    if (id === activeId) { applyAddrForTab(tab); refreshStar(); updateBookmarksBar(); reportActiveSite(); }
     if (!tab.protected) checkSiteFor(tab, e.url);
     persistTabs();
   });
   view.addEventListener('did-navigate-in-page', (e) => {
     tab.url = e.url;
-    if (id === activeId) { applyAddrForTab(tab); refreshStar(); updateBookmarksBar(); }
+    if (id === activeId) { applyAddrForTab(tab); refreshStar(); updateBookmarksBar(); reportActiveSite(); }
   });
   view.addEventListener('found-in-page', (e) => {
     if (id === activeId && e.result) updateFindCount(e.result);
@@ -512,6 +512,18 @@ function applyAddrForTab(t) {
   }
 }
 
+// Tell the main process which site is in the foreground, so it can route that
+// tab's whole context (its third-party chat/sensor domains too) through the proxy
+// when the site is a proxied one, and keep other sites (e.g. Google) direct.
+function reportActiveSite() {
+  try {
+    const t = activeTab();
+    let host = '';
+    if (t && t.url) { try { host = new URL(t.url).hostname; } catch (_) {} }
+    if (window.portal && window.portal.activeSite) window.portal.activeSite(host);
+  } catch (_) {}
+}
+
 function activateTab(id) {
   activeId = id;
   for (const t of tabs) t.view.style.display = (t.id === id ? 'flex' : 'none');
@@ -523,6 +535,7 @@ function activateTab(id) {
   document.getElementById('blocked-overlay').hidden = true;
   setLoadbar();
   renderTabs();
+  reportActiveSite();
 }
 
 function setLoadbar() {

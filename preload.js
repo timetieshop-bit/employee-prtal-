@@ -28,6 +28,9 @@ contextBridge.exposeInMainWorld('portal', {
   onHttpAuth: (cb) => ipcRenderer.on('httpauth:prompt', (_e, info) => cb(info)),
   httpAuthSubmit: (c) => ipcRenderer.send('httpauth:submit', c),
   httpAuthCancel: () => ipcRenderer.send('httpauth:cancel'),
+  // Report the foreground tab's host so the main process can proxy a proxied
+  // site's whole context (third-party chat/sensor domains included).
+  activeSite: (host) => { try { ipcRenderer.send('proxy:active-site', host || ''); } catch (_) {} },
   onFindOpen: (cb) => ipcRenderer.on('find:open', () => cb()),
   onFindClose: (cb) => ipcRenderer.on('find:close', () => cb()),
   onDownloadDone: (cb) => ipcRenderer.on('download:done', (_e, info) => cb(info)),
