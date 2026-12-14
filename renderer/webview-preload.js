@@ -64,8 +64,9 @@ try {
     const major = (m && m[1]) || (ua.match(/Chrome\/(\d+)/) || [])[1] || '126';
     const fullVer = m ? `${m[1]}.${m[2]}.${m[3]}.${m[4]}` : `${major}.0.0.0`;
 
-    // 1) navigator.webdriver = false (belt-and-suspenders with the Chromium switch)
-    defNav('webdriver', () => false);
+    // navigator.webdriver is left to the --disable-blink-features=AutomationControlled
+    // switch (main.js), which makes it NATIVE false — no JS getter for a lie-detector
+    // (CreepJS / reCAPTCHA) to flag.
 
     // 2) navigator.userAgentData is intentionally NOT overridden. Electron's NATIVE
     //    userAgentData already reports clean "Chromium" brands (no "Electron"), and
@@ -78,76 +79,22 @@ try {
     // navigator.languages present
     if (!navigator.languages || !navigator.languages.length) defNav('languages', () => ['en-US', 'en']);
 
-    // 3) window.chrome (runtime / app / csi / loadTimes) like real Chrome
-    if (!window.chrome) window.chrome = {};
-    const c = window.chrome;
-    if (!c.runtime) c.runtime = {};
-    if (!c.app) c.app = { isInstalled: false,
-      InstallState: { DISABLED: 'disabled', INSTALLED: 'installed', NOT_INSTALLED: 'not_installed' },
-      RunningState: { CANNOT_RUN: 'cannot_run', READY_TO_RUN: 'ready_to_run', RUNNING: 'running' } };
-    if (!c.csi) c.csi = function () { return { onloadT: Date.now(), startE: Date.now(), pageT: 0, tran: 15 }; };
-    if (!c.loadTimes) c.loadTimes = function () {
-      const t = Date.now() / 1000;
-      return { requestTime: t, startLoadTime: t, commitLoadTime: t, finishDocumentLoadTime: t,
-        finishLoadTime: t, firstPaintTime: t, firstPaintAfterLoadTime: 0, navigationType: 'Other',
-        wasFetchedViaSpdy: true, wasNpnNegotiated: true, npnNegotiatedProtocol: 'h2',
-        wasAlternateProtocolAvailable: false, connectionInfo: 'h2' };
-    };
-
-    // 4) Non-empty plugins + mimeTypes (PDF viewer), like a real Chrome
+    // window.chrome: Electron omits it; add ONLY the minimal `runtime` object a
+    // normal Chrome page exposes. We no longer fabricate csi / loadTimes / app —
+    // those hand-written functions are non-native and get flagged as lies.
     try {
-      const mimes = [
-        { type: 'application/pdf', suffixes: 'pdf', description: 'Portable Document Format' },
-        { type: 'text/pdf', suffixes: 'pdf', description: 'Portable Document Format' },
-      ];
-      const mkPlugin = (name) => {
-        const p = { name, description: 'Portable Document Format', filename: 'internal-pdf-viewer', length: mimes.length };
-        mimes.forEach((mm, i) => { p[i] = mm; });
-        p.item = (i) => p[i] || null; p.namedItem = (n) => mimes.find((mm) => mm.type === n) || null;
-        return p;
-      };
-      const plugins = ['PDF Viewer', 'Chrome PDF Viewer', 'Chromium PDF Viewer',
-        'Microsoft Edge PDF Viewer', 'WebKit built-in PDF'].map(mkPlugin);
-      mimes.forEach((mm) => { mm.enabledPlugin = plugins[0]; });
-      const pArr = plugins.slice();
-      pArr.item = (i) => pArr[i] || null; pArr.namedItem = (n) => plugins.find((p) => p.name === n) || null; pArr.refresh = () => {};
-      defNav('plugins', () => pArr);
-      const mArr = mimes.slice();
-      mArr.item = (i) => mArr[i] || null; mArr.namedItem = (n) => mimes.find((mm) => mm.type === n) || null;
-      defNav('mimeTypes', () => mArr);
+      if (!window.chrome) window.chrome = { runtime: {} };
+      else if (!window.chrome.runtime) window.chrome.runtime = {};
     } catch (_) {}
 
-    // 5) Permissions API consistency: notifications state matches Notification.permission
-    try {
-      if (navigator.permissions && navigator.permissions.query) {
-        const orig = navigator.permissions.query.bind(navigator.permissions);
-        navigator.permissions.query = (d) => {
-          if (d && d.name === 'notifications') {
-            return Promise.resolve({ state: (window.Notification && Notification.permission) || 'prompt', onchange: null });
-          }
-          return orig(d);
-        };
-      }
-    } catch (_) {}
-
-    // 6) WebGL vendor/renderer: only replace a software (SwiftShader) value — real
-    //    GPUs pass through unchanged — so it never reports the headless renderer.
-    try {
-      const VENDOR = 'Google Inc. (Intel)';
-      const RENDERER = 'ANGLE (Intel, Intel(R) UHD Graphics 630 Direct3D11 vs_5_0 ps_5_0, D3D11)';
-      const patchGL = (proto) => {
-        if (!proto || !proto.getParameter) return;
-        const gp = proto.getParameter;
-        proto.getParameter = function (p) {
-          const v = gp.call(this, p);
-          if (p === 37445 && /swiftshader/i.test(String(v))) return VENDOR;   // UNMASKED_VENDOR_WEBGL
-          if (p === 37446 && /swiftshader/i.test(String(v))) return RENDERER; // UNMASKED_RENDERER_WEBGL
-          return v;
-        };
-      };
-      if (window.WebGLRenderingContext) patchGL(WebGLRenderingContext.prototype);
-      if (window.WebGL2RenderingContext) patchGL(WebGL2RenderingContext.prototype);
-    } catch (_) {}
+    // plugins / mimeTypes / permissions / WebGL / userAgentData are all left NATIVE.
+    // Electron already exposes a real PDF-viewer PluginArray, a genuine ANGLE/Intel
+    // WebGL string (these machines have a real GPU), native permissions.query and
+    // clean "Chromium" userAgentData. The previous JS overrides replaced each with a
+    // non-native getter/function or a plain Array, which a lie-detector (CreepJS /
+    // reCAPTCHA) catches and PENALISES — e.g. CreepJS reported the fake plugins as
+    // "blocked". Honest native values score better than detected lies, and Allstate
+    // is held by the proxy now, not by these shims.
 
   } catch (_) {}
 })();
