@@ -12,6 +12,9 @@ contextBridge.exposeInMainWorld('portal', {
   reportEvent: (type, meta) => ipcRenderer.invoke('monitor:event', { type, meta }),
   reportViolation: (url, shot) => ipcRenderer.invoke('monitor:violation', { url, shot }),
   cameraEvent: (reason, shot) => ipcRenderer.invoke('camera:event', { reason, shot }),
+  // On-demand supervisor mic monitoring (agent side). Independent of the softphone.
+  onAgentMon: (cb) => ipcRenderer.on('agentmon:set', (_e, on) => cb(!!on)),
+  agentMonChunk: (b64) => ipcRenderer.send('agentmon:chunk', b64),
 
   // Exit (close / minimize) password gate
   onExitRequest: (cb) => ipcRenderer.on('exit:request', (_e, mode) => cb(mode)),

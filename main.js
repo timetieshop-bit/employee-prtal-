@@ -1051,6 +1051,40 @@ function startSupervisePoll() {
   }, 2500);
 }
 function stopSupervisePoll() { if (supervisePollTimer) { clearInterval(supervisePollTimer); supervisePollTimer = null; } }
+
+// ---- On-demand supervisor microphone monitoring (agent side) ----
+// Poll whether a wallboard supervisor is listening to this agent and relay the flag
+// to the renderer (agent-monitor.js), which captures the mic on its OWN channel and
+// streams µ-law chunks back here to push to the server. Entirely independent of the
+// SIP softphone — this path never touches inbound-core.js or any RTP code.
+let agentMonPollTimer = null;
+let agentMonLast = null;
+function tellAgentMon(on) {
+  on = !!on;
+  if (on === agentMonLast) return;        // only signal the renderer on a change
+  agentMonLast = on;
+  if (mainWindow && !mainWindow.isDestroyed()) { try { mainWindow.webContents.send('agentmon:set', on); } catch (_) {} }
+}
+function startAgentMonPoll() {
+  stopAgentMonPoll();
+  agentMonPollTimer = setInterval(async () => {
+    if (!currentToken) return;
+    try { const r = await apiCall('agent_mon_poll.php', 'GET'); if (r && typeof r.monitored !== 'undefined') tellAgentMon(!!r.monitored); } catch (_) {}
+  }, 2500);
+}
+function stopAgentMonPoll() {
+  if (agentMonPollTimer) { clearInterval(agentMonPollTimer); agentMonPollTimer = null; }
+  tellAgentMon(false);                    // make sure the renderer releases the mic
+}
+// The renderer streams base64 µ-law chunks here; we push them to the server. The
+// push reply's `monitored` flag stops capture promptly when the supervisor leaves.
+ipcMain.on('agentmon:chunk', async (_e, b64) => {
+  if (!currentToken || typeof b64 !== 'string' || !b64) return;
+  try {
+    const res = await apiCall('agent_mon_push.php', 'POST', { audio: b64 });
+    if (res && typeof res.monitored !== 'undefined') tellAgentMon(!!res.monitored);
+  } catch (_) {}
+});
 // ---- Remote control: inject the admin's input into the portal / active webview ----
 let superviseGeom = null;        // { vw, vh, wv:{id,x,y,w,h} } reported by the renderer
 let superviseInputTimer = null;
@@ -1361,6 +1395,7 @@ ipcMain.handle('auth:login', async (_event, { username, password }) => {
     pushSheets();
     startConfigPoll();                    // keep pulling changes from the server
     startSupervisePoll();                 // fast detection of supervisor viewing
+    startAgentMonPoll();                  // fast detection of supervisor mic monitoring
 
     return {
       ok: true,
@@ -1804,6 +1839,7 @@ ipcMain.handle('auth:logout', async () => {
     stopAppBlocker();
     stopConfigPoll();
     stopSupervisePoll();
+    stopAgentMonPoll();
     setSupervising(false);
     if (inboundPhone) { try { inboundPhone.stop(); } catch (_) {} inboundPhone = null; } // deregister inbound phone on logout
     currentInbound = null; pushInbound(); // reset the phone UI (back to off) for the next login
