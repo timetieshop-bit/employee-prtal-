@@ -475,12 +475,41 @@ function createTab(url = HOME_URL, activate = true, opts = {}) {
     if (!tab.protected) maybeCaptureViolation(tab); // capture AFTER the page has painted
   });
   view.addEventListener('did-navigate', (e) => {
+    // Akamai bot-wall auto-recovery. On the FIRST visit to an Akamai-fronted page
+    // (e.g. Allstate quick-pay) the challenge can bounce the frame to a robots.txt
+    // "honeypot" URL and freeze the page; a second load passes because the _abck
+    // cookie is now warm — which is why a manual refresh fixes it. Detect that
+    // bounce and re-load the page the user actually asked for, automatically, so the
+    // agent never sees the dead honeypot. Bounded retries prevent any loop, and the
+    // address bar is kept on the real URL rather than flashing the honeypot.
+    if (isTrapUrl(e.url) && tab._intended && !isTrapUrl(tab._intended) && (tab._trapTries || 0) < 2) {
+      tab._trapTries = (tab._trapTries || 0) + 1;
+      tab.url = tab._intended;
+      if (id === activeId) applyAddrForTab(tab);
+      var want = tab._intended;
+      setTimeout(function () {
+        try { if (tab.view && tabs.indexOf(tab) !== -1) tab.view.src = want; } catch (_) {}
+      }, 500);
+      return;
+    }
     tab.url = e.url;
     if (id === activeId) { applyAddrForTab(tab); refreshStar(); updateBookmarksBar(); reportActiveSite(); }
     if (!tab.protected) checkSiteFor(tab, e.url);
     persistTabs();
   });
   view.addEventListener('did-navigate-in-page', (e) => {
+    // Same honeypot guard as did-navigate, in case the bounce arrives as an in-page
+    // URL change: keep the address bar on the real page and re-load it.
+    if (isTrapUrl(e.url) && tab._intended && !isTrapUrl(tab._intended) && (tab._trapTries || 0) < 2) {
+      tab._trapTries = (tab._trapTries || 0) + 1;
+      tab.url = tab._intended;
+      if (id === activeId) applyAddrForTab(tab);
+      var want = tab._intended;
+      setTimeout(function () {
+        try { if (tab.view && tabs.indexOf(tab) !== -1) tab.view.src = want; } catch (_) {}
+      }, 500);
+      return;
+    }
     tab.url = e.url;
     if (id === activeId) { applyAddrForTab(tab); refreshStar(); updateBookmarksBar(); reportActiveSite(); }
   });
@@ -490,6 +519,7 @@ function createTab(url = HOME_URL, activate = true, opts = {}) {
   // Clipboard isolation is handled by the webview preload (runs before page
   // scripts), so nothing extra is injected here.
 
+  tab._intended = url; tab._trapTries = 0;   // for Akamai honeypot auto-recovery
   view.src = url;
   if (activate) activateTab(id); else renderTabs();
   if (!tab.protected) persistTabs();
@@ -594,6 +624,7 @@ function navigate(input) {
     t.loading = true;
     renderTabs();
     setLoadbar();
+    t._intended = target; t._trapTries = 0;   // for Akamai honeypot auto-recovery
     t.view.src = target;
   } else {
     createTab(target);
