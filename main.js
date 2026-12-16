@@ -12,16 +12,24 @@ const { InboundPhone } = require('./native/inbound-core.js'); // inbound ACD leg
 // traffic onto TCP so the proxy handles every request.
 app.commandLine.appendSwitch('disable-quic');
 
-// The embedded browser is driven by a human agent, but Electron advertises
-// itself as an automated client (the "AutomationControlled" blink feature),
-// which makes sites like YouTube throw a false "confirm you're not a bot" wall.
-// Turning that feature off makes the browser behave like the ordinary Chrome it
-// is built on, so legitimate browsing isn't blocked by a false positive.
-app.commandLine.appendSwitch('disable-blink-features', 'AutomationControlled');
+// NOTE: we deliberately DO NOT set `disable-blink-features=AutomationControlled`.
+// It was added to dodge an old YouTube false-positive, back when the browser still
+// had the Edge-UA / Electron-leak fingerprint we have since cleaned up. But that
+// flag is the signature stealth-automation tools use, and advanced bot managers
+// (Akamai, which fronts Allstate) specifically flag browsers that have DISABLED it,
+// because a real browser never does — it was making the portal look MORE automated
+// than the plain test browser, which passes Allstate. Electron's navigator.webdriver
+// is already `false` without this flag, so removing it costs nothing and drops the
+// stealth signature. (If a site ever throws a real automation wall, fix the
+// fingerprint, don't re-add this flag.)
 
-// Don't leak the real IP over WebRTC when browsing behind the proxy (matches the
-// WebView2 browser's behaviour).
-app.commandLine.appendSwitch('force-webrtc-ip-handling-policy', 'disable_non_proxied_udp');
+// NOTE: we deliberately DO NOT set the global `force-webrtc-ip-handling-policy`
+// command-line switch. The work session already applies
+// setWebRTCIPHandlingPolicy('disable_non_proxied_udp') (see applyProxy) — exactly
+// what the standalone test browser does and all that's needed to keep the real IP
+// off WebRTC. The extra global force is non-standard, fights the session-level
+// policy (CreepJS showed WebRTC still leaking the LAN IP with both set), and is
+// another way the portal's engine looked different from the test browser that works.
 
 // Windows 11 aggressively marks background/occluded windows as hidden and
 // suspends their rendering, which makes webContents.capturePage() come back BLACK

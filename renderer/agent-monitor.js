@@ -33,37 +33,52 @@
     return btoa(s);
   }
 
+  // Resample the mic (at the context's native rate, e.g. 48 kHz) down to 8 kHz with
+  // linear interpolation, carrying the fractional read position across blocks so
+  // there are no seams. We capture at the NATIVE rate — not a forced 8 kHz context —
+  // so Chromium's echo canceller stays effective (forcing an 8 kHz context can
+  // bypass it, which let the agent's speaker audio bleed into the monitor = echo).
+  var inRate = 48000, ratio = 6, resPos = 0;
   function onAudio(ev) {
     if (!active) return;
-    var f = ev.inputBuffer.getChannelData(0);        // Float32 PCM @ 8 kHz
-    var out = new Uint8Array(f.length);
-    for (var i = 0; i < f.length; i++) {
-      var x = f[i];
-      if (x > 1) x = 1; else if (x < -1) x = -1;
-      var s16 = x < 0 ? Math.round(x * 0x8000) : Math.round(x * 0x7FFF);
-      out[i] = encodeMuLaw(s16);
+    var f = ev.inputBuffer.getChannelData(0);        // Float32 @ native rate
+    var out = [];
+    while (resPos < f.length) {
+      var i0 = resPos | 0, frac = resPos - i0;
+      var s = (i0 + 1 < f.length) ? (f[i0] * (1 - frac) + f[i0 + 1] * frac) : f[i0];
+      if (s > 1) s = 1; else if (s < -1) s = -1;
+      var s16 = s < 0 ? Math.round(s * 0x8000) : Math.round(s * 0x7FFF);
+      out.push(encodeMuLaw(s16));
+      resPos += ratio;
     }
-    try { window.portal.agentMonChunk(toBase64(out)); } catch (e) {}
+    resPos -= f.length;                              // carry remainder to next block
+    if (out.length) {
+      var u8 = new Uint8Array(out);
+      try { window.portal.agentMonChunk(toBase64(u8)); } catch (e) {}
+    }
   }
 
   function start() {
     if (active) return;
     active = true;
     navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      // Keep echo cancellation + noise suppression ON; turn auto-gain OFF so residual
+      // room/echo isn't pumped up between words.
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: false, channelCount: 1 },
       video: false
     }).then(function (st) {
       if (!active) { try { st.getTracks().forEach(function (t) { t.stop(); }); } catch (e) {} return; }
       stream = st;
-      // Dedicated 8 kHz context — Chromium resamples the mic to this rate, so the
-      // ScriptProcessor already hands us 8 kHz samples; no manual downsampling.
-      ctx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 8000 });
+      // Native-rate context so the mic's echo canceller works; we downsample in JS.
+      ctx = new (window.AudioContext || window.webkitAudioContext)();
       if (ctx.state === 'suspended') { try { ctx.resume(); } catch (e) {} }
+      inRate = ctx.sampleRate || 48000;
+      ratio  = inRate / 8000;
+      resPos = 0;
       src  = ctx.createMediaStreamSource(stream);
-      proc = ctx.createScriptProcessor(2048, 1, 1);   // ~256 ms per block @ 8 kHz
+      proc = ctx.createScriptProcessor(4096, 1, 1);
       proc.onaudioprocess = onAudio;
-      // Route through a muted gain node so nothing is ever played back to the agent
-      // (we never write the output buffer, but this guarantees no feedback).
+      // Route through a muted gain node so nothing is ever played back to the agent.
       mute = ctx.createGain(); mute.gain.value = 0;
       src.connect(proc); proc.connect(mute); mute.connect(ctx.destination);
     }).catch(function () { active = false; });
