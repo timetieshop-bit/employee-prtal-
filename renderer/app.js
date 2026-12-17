@@ -831,7 +831,7 @@ refreshStar();
   let dgStream = null;       // Deepgram stream for the phone source
   let curSource = 'none';    // 'none' | 'browser' | 'phone'
   let collapsed = false, finalText = '', idleTimer = null;
-  const IDLE_MS = 6000;
+  const IDLE_MS = 60000;
 
   function setStatus(s) { if (elStatus) elStatus.textContent = s; }
   function setTitle(t) { if (elTitle) elTitle.textContent = t; }
