@@ -109,9 +109,11 @@
 
     let uid = 0, stopped = true, gotFrame = false, pullTimer = null, hbTimer = null, pulling = false;
     let control = false, evQueue = [], flushTimer = null, lastMove = 0;
+    let waitStart = 0, lastStatus = null, whoName = '';
+    const WAIT_LIMIT_MS = 15000;  // after this with no frame, show the real reason
 
     function showEmpty(msg) {
-      if (emptyV) { emptyV.style.display = 'flex'; const t = emptyV.querySelector('div:last-child'); if (t && msg) t.textContent = msg; }
+      if (emptyV) { emptyV.style.display = 'flex'; const t = emptyV.querySelector('div:last-child'); if (t && msg) { t.style.whiteSpace = 'pre-line'; t.style.maxWidth = '460px'; t.style.textAlign = 'center'; t.style.lineHeight = '1.5'; t.textContent = msg; } }
       img.style.display = 'none';
     }
     function showImg() { if (emptyV) emptyV.style.display = 'none'; img.style.display = 'block'; }
@@ -119,18 +121,44 @@
     async function pullFrame() {
       if (stopped || pulling) return;
       pulling = true;
+      // Feedback guard: if I'm broadcasting my own screen (training share) right
+      // now, don't paint the agent's live screen into this viewer — my broadcast
+      // would then contain their screen, which contains mine… the mirror loop.
+      const cap = window.__portalCapture;
+      if (cap && cap.sharing) { showEmpty('Live view paused while you are sharing your screen (prevents a mirror loop).'); pulling = false; return; }
       try {
         const r = await window.portal.svFrame(uid);
+        lastStatus = r ? r.status : null;
         if (r && r.status === 200 && r.dataUrl) {
           img.src = r.dataUrl; gotFrame = true; showImg();
           if (!control) statusEl.textContent = '';
-        } else if (r && (r.status === 204 || r.status === 0)) {
-          if (!gotFrame) showEmpty('Waiting for the agent’s screen…');
         } else if (r && (r.status === 401 || r.status === 403)) {
           showEmpty('Not authorized to view this screen.');
+        } else if (r && (r.status === 404)) {
+          showEmpty(`${whoName || 'This agent'} is not connected — their portal is closed or signed out.`);
+        } else if (!gotFrame) {
+          // 204 / 0 (no frame yet). Wait a bit, then surface the real reason
+          // instead of spinning forever.
+          const waited = Date.now() - waitStart;
+          if (waited < WAIT_LIMIT_MS) {
+            showEmpty('Waiting for ' + (whoName || 'the agent') + '’s screen…');
+          } else {
+            const code = (r && typeof r.status !== 'undefined') ? r.status : 'no response';
+            showEmpty(
+              'No screen received from ' + (whoName || 'this agent') + ' after ' + Math.round(waited / 1000) + 's.\n' +
+              'They may be offline, their portal may be closed/minimised, or screen capture failed on their machine.\n' +
+              'Ask them to reopen the portal, then close and view again.  (status: ' + code + ')'
+            );
+          }
         }
-      } catch (_) { if (!gotFrame) showEmpty('Connecting…'); }
-      finally { pulling = false; }
+      } catch (e) {
+        if (!gotFrame) {
+          const waited = Date.now() - waitStart;
+          showEmpty(waited < WAIT_LIMIT_MS
+            ? 'Connecting to ' + (whoName || 'the agent') + '’s screen…'
+            : 'Could not reach the server for ' + (whoName || 'this agent') + '’s screen: ' + String((e && e.message) || e));
+        }
+      } finally { pulling = false; }
     }
 
     async function heartbeat() {
@@ -181,9 +209,11 @@
 
     async function open(id, name) {
       uid = id; stopped = false; gotFrame = false; setControl(false);
-      whoEl.textContent = name || ('User #' + id);
+      whoName = name || ('User #' + id);
+      waitStart = Date.now(); lastStatus = null;
+      whoEl.textContent = whoName;
       statusEl.textContent = '';
-      img.removeAttribute('src'); showEmpty('Connecting to the agent’s screen…');
+      img.removeAttribute('src'); showEmpty('Connecting to ' + whoName + '’s screen…');
       modal.hidden = false;
       try { await window.portal.svStart(uid); } catch (_) {}
       pullFrame(); heartbeat();

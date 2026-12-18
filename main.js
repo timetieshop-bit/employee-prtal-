@@ -1472,13 +1472,32 @@ ipcMain.handle('vault:lookup', async (_e, host) => {
     return (r && r.creds) || [];
   } catch (_) { return []; }
 });
-ipcMain.on('vault:offer', (_e, data) => {
+ipcMain.on('vault:offer', async (_e, data) => {
   if (!data || !data.host || !data.password) return;
-  pendingVault = { host: String(data.host), username: String(data.username || ''), password: String(data.password) };
+  const host = String(data.host), username = String(data.username || ''), password = String(data.password);
+  // Don't nag when this exact credential is already saved (the common case:
+  // we autofilled it and the user just signed in again). Only offer when the
+  // username/password pair is new or changed for this host.
+  try {
+    const r = await apiCall('credentials.php?host=' + encodeURIComponent(host), 'GET');
+    const creds = (r && r.creds) || [];
+    if (creds.some((c) => (c.username || '') === username && c.password === password)) return;
+  } catch (_) { /* if the lookup fails, fall through and offer */ }
+  pendingVault = { host, username, password };
   // Tell the portal UI to show a "Save password?" bar — WITHOUT the password.
   if (mainWindow && !mainWindow.isDestroyed()) {
-    try { mainWindow.webContents.send('vault:offer', { host: pendingVault.host, username: pendingVault.username }); } catch (_) {}
+    try { mainWindow.webContents.send('vault:offer', { host, username }); } catch (_) {}
   }
+});
+// Manually add a credential from the password manager (user typed site + login).
+ipcMain.handle('vault:add', async (_e, data) => {
+  if (!data || !data.password) return { ok: false, error: 'Password required' };
+  let host = String(data.host || '').trim();
+  try { if (/^https?:\/\//i.test(host)) host = new URL(host).hostname; else if (host.includes('/')) host = new URL('https://' + host).hostname; } catch (_) {}
+  host = host.replace(/^www\./i, '');
+  if (!host) return { ok: false, error: 'Enter a valid site' };
+  try { return await apiCall('credentials.php', 'POST', { host, username: String(data.username || ''), password: String(data.password) }); }
+  catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
 });
 ipcMain.handle('vault:save', async () => {
   if (!pendingVault) return { ok: false };

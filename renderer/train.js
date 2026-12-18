@@ -158,6 +158,10 @@
       if (!r || r.ok === false) { shareBtn.disabled = false; return; }
       adminId = r.admin_id || 0;
       sharing = true; micOn = true;
+      // Mark that my screen is going out, so my own supervise viewer (if I'm also
+      // watching an agent) stops painting their live screen into my broadcast.
+      window.__portalCapture = window.__portalCapture || { sharing: false, watched: false };
+      window.__portalCapture.sharing = true;
       if (bar) bar.hidden = true; live.hidden = false;
       updateCount(uids.length);
       // audio: talk to agents + hear them
@@ -167,6 +171,7 @@
     }
     async function stopShare() {
       sharing = false;
+      if (window.__portalCapture) window.__portalCapture.sharing = false;
       if (stopPull) { stopPull(); stopPull = null; }
       audio.stop();
       try { await window.portal.trainStop(); } catch (_) {}
@@ -198,6 +203,16 @@
     async function pullFrame() {
       if (!active || pulling) return; pulling = true;
       try {
+        // Feedback guard: if MY screen is being captured for a supervisor right
+        // now, don't paint the admin's live screen into this overlay — otherwise
+        // my captured frame would contain the admin's screen, which contains my
+        // screen… (the hall-of-mirrors the admin was seeing). Show a notice.
+        const cap = window.__portalCapture;
+        if (cap && cap.watched) {
+          if (empty) { empty.style.display = 'flex'; const t = empty.querySelector('div:last-child') || empty; t.textContent = 'Live view paused while a supervisor is viewing your screen (prevents a mirror loop).'; }
+          img.style.display = 'none';
+          return;
+        }
         const r = await window.portal.trainFrame(adminId);
         if (r && r.status === 200 && r.dataUrl) { img.src = r.dataUrl; gotFrame = true; img.style.display = 'block'; if (empty) empty.style.display = 'none'; }
       } catch (_) {} finally { pulling = false; }

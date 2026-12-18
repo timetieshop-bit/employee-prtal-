@@ -123,6 +123,7 @@ contextBridge.exposeInMainWorld('portal', {
   vaultDismiss: () => ipcRenderer.invoke('vault:dismiss'),
   vaultList: () => ipcRenderer.invoke('vault:list'),
   vaultDelete: (id) => ipcRenderer.invoke('vault:delete', id),
+  vaultAdd: (data) => ipcRenderer.invoke('vault:add', data),
 
   // Native (UDP) softphone — direct-to-trunk, no WSS. Audio bridged over IPC.
   nativeStart: (cfg) => ipcRenderer.invoke('native:start', cfg),

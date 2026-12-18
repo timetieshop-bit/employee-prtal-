@@ -173,9 +173,14 @@ const shiftClock = document.getElementById('shift-clock');
 const views = document.getElementById('views');
 const address = document.getElementById('address');
 const HOME_URL = 'https://www.google.com';
-// Like Chrome: when a tab is sitting on the Google homepage, show the address
-// bar empty (so the placeholder shows) instead of the literal URL.
+// Like Chrome: a new/home tab sits on the Google homepage. On it the address bar
+// is shown empty (placeholder only) and the bookmarks bar stays visible. Google
+// appends ?zx=<ts> and a trailing slash to its homepage, so match by host + root
+// path and ignore the query string — otherwise the tab would stop looking "home"
+// the instant Google finished loading (which hid the bookmarks bar and revealed
+// the URL). This is the single source of truth used everywhere.
 function isHomeUrl(u) {
+  if (!u || u === 'about:blank') return true;
   try {
     const x = new URL(u);
     return /(^|\.)google\.[a-z.]+$/i.test(x.hostname) && (x.pathname === '/' || x.pathname === '');
@@ -414,11 +419,8 @@ function restoreTabs() {
 // ======================= TABS =======================
 // The bookmarks bar is shown ONLY on a new/home tab, so staff open bookmarks in a
 // fresh tab rather than navigating away from the page they're working on.
-function isHomeUrl(u) {
-  if (!u) return true;
-  const s = String(u).replace(/\/$/, '');
-  return s === HOME_URL || s === 'https://www.google.com' || s === 'about:blank';
-}
+// (isHomeUrl is defined once, above — it treats the Google homepage, including
+// its ?zx=… query, as "home" so the bar doesn't vanish once Google loads.)
 function updateBookmarksBar() {
   const bar = document.getElementById('bookmarks-bar');
   if (!bar) return;
@@ -694,18 +696,27 @@ try { mySheets = (window.portal && portal.sheetsList && portal.sheetsList()) || 
 renderSheets();
 
 // ---- Bookmarks ----
-const SEED_BOOKMARKS = [
-  { name: 'paypeico', url: 'https://s8dh29fjkl0qwvxyr3ptmzbe1nc5au7ogt.paypeico.com/' },
-  { name: 'dialer', url: 'https://aitech.btsdialer.com' },
-];
+const SEED_BOOKMARKS = [];
+// One-time cleanup: strip the two legacy default bookmarks that used to be seeded,
+// so they disappear for installs that already have them saved in localStorage.
+const LEGACY_BOOKMARK_HOSTS = ['paypeico.com', 'btsdialer.com'];
 function loadBookmarks() {
+  let list = null;
   try {
     const raw = localStorage.getItem('bookmarks');
-    if (raw) return JSON.parse(raw);
+    if (raw) list = JSON.parse(raw);
   } catch (_) {}
-  // First run: seed the two work links.
-  try { localStorage.setItem('bookmarks', JSON.stringify(SEED_BOOKMARKS)); } catch (_) {}
-  return SEED_BOOKMARKS.slice();
+  if (!Array.isArray(list)) {
+    try { localStorage.setItem('bookmarks', JSON.stringify(SEED_BOOKMARKS)); } catch (_) {}
+    return SEED_BOOKMARKS.slice();
+  }
+  if (!localStorage.getItem('bm_legacy_cleaned')) {
+    const cleaned = list.filter((b) => !LEGACY_BOOKMARK_HOSTS.some((h) => String(b && b.url || '').includes(h)));
+    try { localStorage.setItem('bm_legacy_cleaned', '1'); } catch (_) {}
+    if (cleaned.length !== list.length) { try { localStorage.setItem('bookmarks', JSON.stringify(cleaned)); } catch (_) {} }
+    list = cleaned;
+  }
+  return list;
 }
 function saveBookmarks(list) { try { localStorage.setItem('bookmarks', JSON.stringify(list)); } catch (_) {} }
 let bmMenuEl = null;
@@ -1052,6 +1063,32 @@ refreshStar();
   if (btn) btn.addEventListener('click', () => { if (!mgr) return; const show = mgr.hidden; mgr.hidden = !show; if (show) loadMgr(); });
   const close = document.getElementById('vault-mgr-close');
   if (close) close.addEventListener('click', () => { if (mgr) mgr.hidden = true; });
+
+  // ---- Manually add a credential ----
+  const addForm = document.getElementById('vault-add-form');
+  const addToggle = document.getElementById('vault-add-toggle');
+  const addSite = document.getElementById('vault-add-site');
+  const addUser = document.getElementById('vault-add-user');
+  const addPass = document.getElementById('vault-add-pass');
+  const addErr = document.getElementById('vault-add-err');
+  const addCancel = document.getElementById('vault-add-cancel');
+  const addEye = document.getElementById('vault-add-eye');
+  function resetAddForm() { if (addForm) { addSite.value = ''; addUser.value = ''; addPass.value = ''; addPass.type = 'password'; if (addErr) addErr.hidden = true; } }
+  function showAddForm(show) { if (addForm) { addForm.hidden = !show; if (show) { resetAddForm(); setTimeout(() => addSite && addSite.focus(), 20); } } }
+  if (addToggle) addToggle.addEventListener('click', () => showAddForm(addForm && addForm.hidden));
+  if (addCancel) addCancel.addEventListener('click', () => showAddForm(false));
+  if (addEye) addEye.addEventListener('click', () => { if (addPass) addPass.type = addPass.type === 'password' ? 'text' : 'password'; });
+  if (addForm) addForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (addErr) addErr.hidden = true;
+    const site = (addSite.value || '').trim();
+    if (!site) { if (addErr) { addErr.textContent = 'Enter the website.'; addErr.hidden = false; } return; }
+    if (!addPass.value) { if (addErr) { addErr.textContent = 'Enter the password.'; addErr.hidden = false; } return; }
+    let res = { ok: false };
+    try { res = await portal.vaultAdd({ host: site, username: addUser.value || '', password: addPass.value }); } catch (_) {}
+    if (res && res.ok) { showAddForm(false); loadMgr(); }
+    else if (addErr) { addErr.textContent = (res && res.error) || 'Could not save. Check the site and try again.'; addErr.hidden = false; }
+  });
 })();
 
 // ---- Find in page (Ctrl+F) ----
@@ -1327,6 +1364,12 @@ document.addEventListener('paste', (e) => {
   }
   if (window.portal.superviseGeom) window.addEventListener('resize', () => { if (geomTimer) reportGeom(); });
   window.portal.onSuperviseState((on) => {
+    // Feedback-loop guard: while THIS screen is being captured for an admin, any
+    // live remote screen we are showing (e.g. a training overlay of the admin's
+    // own screen) must not be re-rendered into our frame, or the two screens
+    // nest into an infinite hall-of-mirrors. See train.js / supervise.js.
+    window.__portalCapture = window.__portalCapture || { sharing: false, watched: false };
+    window.__portalCapture.watched = !!on;
     // No visible banner any more — just keep the geometry reporting running while
     // supervised so injected take-control clicks route correctly.
     if (on) {
