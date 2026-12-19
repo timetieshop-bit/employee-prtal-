@@ -1489,6 +1489,16 @@ ipcMain.on('vault:offer', async (_e, data) => {
     try { mainWindow.webContents.send('vault:offer', { host, username }); } catch (_) {}
   }
 });
+// ---- Auto-dialer: agent pulls the next lead / reports an outcome ----
+ipcMain.handle('dialer:next', async () => {
+  try { return await apiCall('dialer_next.php', 'POST', {}); }
+  catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
+});
+ipcMain.handle('dialer:result', async (_e, data) => {
+  try { return await apiCall('dialer_result.php', 'POST', data || {}); }
+  catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
+});
+
 // Manually add a credential from the password manager (user typed site + login).
 ipcMain.handle('vault:add', async (_e, data) => {
   if (!data || !data.password) return { ok: false, error: 'Password required' };

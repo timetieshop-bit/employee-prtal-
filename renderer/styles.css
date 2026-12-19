@@ -1604,3 +1604,30 @@ html, body { overflow-x: hidden; }                 /* the whole app never scroll
 .tb-more-menu .pill-tx { display: inline-flex !important; }   /* always show names in the menu */
 .tb-more-menu .badge { position: static; margin-left: auto; }
 .tb-more-menu .cc-switch { margin-left: auto; }
+
+/* ===== Auto-dialer (inside the inbound phone panel) ===== */
+.ad-wrap { margin: 10px 0 2px; padding: 11px 12px; border: 1px solid var(--border, #e3e3e3); border-radius: 12px; background: var(--card2, #f7f9fc); }
+.ad-head { display: flex; align-items: center; gap: 8px; }
+.ad-title { font-size: 13px; font-weight: 700; color: var(--text, #1f2a40); }
+.ad-head .ad-toggle { margin-left: auto; }
+.ad-status { font-size: 12px; font-weight: 600; color: var(--muted, #64748b); margin-top: 7px; }
+.ad-status.live { color: #137333; }
+.ad-status.warn { color: #b45309; }
+.ad-status.idle { color: #2563eb; }
+.ad-lead { margin-top: 9px; padding: 9px 11px; border-radius: 10px; background: #fff; border: 1px solid var(--border, #e3e3e3); }
+.ad-lead-name { font-size: 13.5px; font-weight: 700; color: var(--text, #1f2a40); }
+.ad-lead-phone { font-size: 13px; font-family: ui-monospace, Menlo, Consolas, monospace; color: #334155; margin-top: 1px; }
+.ad-lead-meta { font-size: 11px; color: var(--muted, #64748b); margin-top: 3px; }
+.ad-dispo { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 9px; }
+.ad-dispo-btn { font-size: 12px; font-weight: 600; padding: 8px 6px; border-radius: 8px; border: 1px solid var(--border, #e3e3e3); background: #fff; color: var(--text, #1f2a40); cursor: pointer; transition: .12s; }
+.ad-dispo-btn:hover { border-color: #2563eb; color: #2563eb; background: #eff5ff; }
+.ad-dispo-btn[data-k="dnc"]:hover { border-color: #dc2626; color: #dc2626; background: #fef2f2; }
+.ad-dispo-btn[data-k="sale"] { border-color: #bbf7d0; color: #137333; }
+.ad-dispo-btn[data-k="sale"]:hover { background: #ecfdf3; }
+/* slider toggle for the auto-dialer */
+.ad-toggle { position: relative; display: inline-block; width: 42px; height: 23px; flex: 0 0 auto; cursor: pointer; }
+.ad-toggle input { position: absolute; opacity: 0; width: 0; height: 0; }
+.ad-toggle .slider { position: absolute; inset: 0; border-radius: 999px; background: #cfd4da; transition: .16s; }
+.ad-toggle .slider::before { content: ""; position: absolute; top: 2px; left: 2px; width: 19px; height: 19px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.3); transition: .16s; }
+.ad-toggle input:checked + .slider { background: #2563eb; }
+.ad-toggle input:checked + .slider::before { transform: translateX(19px); }

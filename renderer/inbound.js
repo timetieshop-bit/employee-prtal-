@@ -631,5 +631,16 @@
     stop:  () => { try { window.InboundAudio && window.InboundAudio.setPcmTap(null); } catch (_) {} },
   };
 
+  // Minimal surface for the auto-dialer. It reads whether the agent is Active and
+  // free, and can pause/resume inbound AROUND an outbound call so the ACD never
+  // routes a queue call into an agent who's mid auto-dial. This reuses the normal
+  // Active/Pause mechanism — it does NOT change any inbound routing logic.
+  window.Inbound = {
+    isActive: function () { return !!availActive; },
+    isOnCall: function () { return !!onCall; },
+    pauseForOutbound: function () { try { if (availActive) setAvail('pause'); } catch (_) {} },
+    resumeAfterOutbound: function () { try { setAvail('active'); } catch (_) {} },
+  };
+
   log('Inbound phone script ' + INBOUND_BUILD + ' loaded');
 })();

@@ -639,6 +639,21 @@
       <button id="inb-active" class="inb-seg-btn">● Active</button>
       <button id="inb-pause" class="inb-seg-btn">Pause</button>
     </div>
+
+    <!-- Auto-dialer -->
+    <div id="ad-wrap" class="ad-wrap">
+      <div class="ad-head">
+        <span class="ad-title">⚡ Auto-dial</span>
+        <label class="toggle ad-toggle"><input type="checkbox" id="ad-toggle"><span class="slider"></span></label>
+      </div>
+      <div id="ad-status" class="ad-status">Off</div>
+      <div id="ad-lead" class="ad-lead" hidden>
+        <div class="ad-lead-name" id="ad-lead-name">—</div>
+        <div class="ad-lead-phone" id="ad-lead-phone">—</div>
+        <div class="ad-lead-meta" id="ad-lead-meta"></div>
+      </div>
+      <div id="ad-dispo" class="ad-dispo" hidden></div>
+    </div>
     <div class="inb-qline" id="inb-qline">
       <div class="inb-qbubble" id="inb-qbubble"><span id="inb-qcount">0</span></div>
       <div class="inb-qlabel" id="inb-qlabel">no one waiting</div>
@@ -832,6 +847,7 @@
   <script src="nc-control.js"></script>
   <script src="net-status.js"></script>
   <script src="inbound.js"></script>
+  <script src="autodial.js"></script>
   <script src="supervise.js"></script>
   <script src="train.js"></script>
   <script src="topbar.js"></script>

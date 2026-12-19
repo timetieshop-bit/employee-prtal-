@@ -21,6 +21,10 @@
   let remoteStream = null;
   let activePeer = '';      // number currently being called
   let wantTap = false;      // captions controller has asked us to capture call audio
+  let dialerCid = null;     // one-shot caller-ID override (auto-dialer)
+  let dialAnsweredAt = 0;   // when the current outbound call was answered
+  const phoneEvtCbs = [];   // auto-dialer listeners
+  function emitPhone(type, data) { for (const cb of phoneEvtCbs) { try { cb(Object.assign({ type }, data || {})); } catch (_) {} } }
 
   const isNative = () => !!(cfg && cfg.transport === 'udp');
   const hasLib = () => isNative() ? true : (!!(window.JsSIP && window.JsSIP.UA) && !window.__sipMissing);
@@ -33,10 +37,10 @@
       switch (m.ev) {
         case 'registered': setReg(true); break;
         case 'registerFailed': setReg(false); setStatus('Register failed' + (m.arg ? ': ' + m.arg : '')); break;
-        case 'ringing': setState('Ringing…'); break;
-        case 'answered': setState('In call'); startTimer(); break;
-        case 'ended': endCall(); break;
-        case 'failed': setStatus('Call failed' + (m.arg ? ': ' + m.arg : '')); endCall(); break;
+        case 'ringing': setState('Ringing…'); emitPhone('ringing'); break;
+        case 'answered': setState('In call'); startTimer(); dialAnsweredAt = Date.now(); emitPhone('answered'); break;
+        case 'ended': emitPhone('ended', { answered: !!dialAnsweredAt, duration: dialAnsweredAt ? Math.round((Date.now() - dialAnsweredAt) / 1000) : 0 }); dialAnsweredAt = 0; endCall(); break;
+        case 'failed': setStatus('Call failed' + (m.arg ? ': ' + m.arg : '')); emitPhone('failed', { cause: m.arg || '' }); dialAnsweredAt = 0; endCall(); break;
       }
     });
   }
@@ -277,7 +281,7 @@
   function endCall() {
     const dur = (inCall && callStart) ? Math.floor((Date.now() - callStart) / 1000) : 0;
     if (activePeer) addRecent(activePeer, dur);
-    inCall = false; muted = false; held = false; session = null; remoteStream = null; activePeer = '';
+    inCall = false; muted = false; held = false; session = null; remoteStream = null; activePeer = ''; dialerCid = null;
     stopTap();
     if (window.TopCaptions) window.TopCaptions.callEnded(capTap);
     stopTimer();
@@ -319,9 +323,10 @@
       await ensureUA();
       if (!registered) { setStatus('Not registered yet'); return; }
       showCall(num, 'Calling…');
+      emitPhone('calling', { peer: num });
       if (window.TopCaptions) window.TopCaptions.callStarted(8000, capTap);
       try { await window.NativeAudio.start(); } catch (_) {}
-      try { await window.portal.nativeCall(num); } catch (e) { setStatus('Call failed'); endCall(); }
+      try { await window.portal.nativeCall(num); } catch (e) { setStatus('Call failed'); emitPhone('failed', { cause: 'local' }); endCall(); }
       return;
     }
     if (!ua) await ensureUA();
@@ -331,17 +336,19 @@
       showCall(num, 'Calling…');
       if (window.TopCaptions) window.TopCaptions.callStarted(16000, capTap);
       const extraHeaders = [];
-      if (callerId) {
-        const cc = callerId.replace(/[^\d+*#]/g, '');
+      const useCid = dialerCid || callerId;
+      if (useCid) {
+        const cc = useCid.replace(/[^\d+*#]/g, '');
         extraHeaders.push('P-Asserted-Identity: <sip:' + cc + '@' + cfg.domain + '>');
         extraHeaders.push('X-Caller-ID: ' + cc);
       }
+      emitPhone('calling', { peer: num });
       session = ua.call('sip:' + num + '@' + cfg.domain, {
         eventHandlers: {
-          progress: () => setState('Ringing…'),
-          confirmed: () => { setState('In call'); startTimer(); },
-          ended: () => endCall(),
-          failed: (e) => { setStatus('Call failed' + (e && e.cause ? ': ' + e.cause : '')); endCall(); },
+          progress: () => { setState('Ringing…'); emitPhone('ringing'); },
+          confirmed: () => { setState('In call'); startTimer(); dialAnsweredAt = Date.now(); emitPhone('answered'); },
+          ended: () => { emitPhone('ended', { answered: !!dialAnsweredAt, duration: dialAnsweredAt ? Math.round((Date.now() - dialAnsweredAt) / 1000) : 0 }); dialAnsweredAt = 0; endCall(); },
+          failed: (e) => { setStatus('Call failed' + (e && e.cause ? ': ' + e.cause : '')); emitPhone('failed', { cause: (e && e.cause) || '' }); dialAnsweredAt = 0; endCall(); },
         },
         mediaConstraints: { audio: true, video: false },
         pcConfig: { iceServers: cfg.iceServers || [] },
@@ -588,4 +595,20 @@
       e.preventDefault();
     });
   }
+
+  // Control surface for the auto-dialer (Phone 1 = SignalWire). Lets autodial.js
+  // place a call with a campaign caller ID, hang up, check idle/ready, and listen
+  // for call outcomes (calling / ringing / answered / ended / failed+cause).
+  window.Phone1 = {
+    dial: function (num, cid) {
+      dialerCid = cid || null;
+      const inp = $('phone-number'); if (inp) inp.value = String(num || '');
+      placeCall();
+    },
+    hangup: function () { try { if (session) session.terminate(); } catch (_) {} try { if (isNative() && window.portal.nativeHangup) window.portal.nativeHangup(); } catch (_) {} },
+    busy: function () { return !!inCall; },
+    ready: function () { return !!registered && !inCall; },
+    registered: function () { return !!registered; },
+    onEvent: function (cb) { if (typeof cb === 'function') phoneEvtCbs.push(cb); },
+  };
 })();
