@@ -23,8 +23,15 @@
   let wantTap = false;      // captions controller has asked us to capture call audio
   let dialerCid = null;     // one-shot caller-ID override (auto-dialer)
   let dialAnsweredAt = 0;   // when the current outbound call was answered
-  const phoneEvtCbs = [];   // auto-dialer listeners
+  const phoneEvtCbs = [];   // (legacy) manual-call listeners
   function emitPhone(type, data) { for (const cb of phoneEvtCbs) { try { cb(Object.assign({ type }, data || {})); } catch (_) {} } }
+
+  // ---- Auto-dialer line: a 2nd, independent SignalWire session on the same UA ----
+  // Separate from the manual phone above (own session, own mute/hold, own audio
+  // sink #sip-remote-ad) so an auto-dial call and a manual call can both be live.
+  let adSession = null, adMuted = false, adHeld = false, adAnsweredAt = 0, adPlacing = false;
+  const adEvtCbs = [];
+  function emitAD(type, data) { for (const cb of adEvtCbs) { try { cb(Object.assign({ type }, data || {})); } catch (_) {} } }
 
   const isNative = () => !!(cfg && cfg.transport === 'udp');
   const hasLib = () => isNative() ? true : (!!(window.JsSIP && window.JsSIP.UA) && !window.__sipMissing);
@@ -216,13 +223,17 @@
       ua.on('newRTCSession', (data) => {
         const s = data.session;
         if (s.direction !== 'outgoing') { try { s.terminate(); } catch (_) {} return; }
+        // adPlacing is set synchronously by the dialer right before ua.call(), so
+        // the auto-dial call's audio lands in its own element and is kept out of
+        // the manual stream / caption tap.
+        const toAd = adPlacing;
+        const sinkId = toAd ? 'sip-remote-ad' : 'sip-remote';
         const attach = (pc) => {
           try {
             pc.addEventListener('track', (ev) => {
               if (ev.streams && ev.streams[0]) {
-                $('sip-remote').srcObject = ev.streams[0];
-                remoteStream = ev.streams[0];
-                if (wantTap) startWssTap();
+                const el = $(sinkId); if (el) el.srcObject = ev.streams[0];
+                if (!toAd) { remoteStream = ev.streams[0]; if (wantTap) startWssTap(); }
               }
             });
           } catch (_) {}
@@ -241,6 +252,7 @@
     if (window.TopCaptions) window.TopCaptions.callEnded(capTap);
     if (nativeStarted) { try { window.NativeAudio && window.NativeAudio.stop(); } catch (_) {} try { window.portal.nativeStop(); } catch (_) {} nativeStarted = false; }
     if (session) { try { session.terminate(); } catch (_) {} session = null; }
+    if (adSession) { try { adSession.terminate(); } catch (_) {} adSession = null; }
     if (ua) { try { ua.stop(); } catch (_) {} ua = null; }
     registered = false; inCall = false; setReg(false);
   }
@@ -596,19 +608,54 @@
     });
   }
 
-  // Control surface for the auto-dialer (Phone 1 = SignalWire). Lets autodial.js
-  // place a call with a campaign caller ID, hang up, check idle/ready, and listen
-  // for call outcomes (calling / ringing / answered / ended / failed+cause).
-  window.Phone1 = {
-    dial: function (num, cid) {
-      dialerCid = cid || null;
-      const inp = $('phone-number'); if (inp) inp.value = String(num || '');
-      placeCall();
-    },
-    hangup: function () { try { if (session) session.terminate(); } catch (_) {} try { if (isNative() && window.portal.nativeHangup) window.portal.nativeHangup(); } catch (_) {} },
-    busy: function () { return !!inCall; },
-    ready: function () { return !!registered && !inCall; },
+  // ===== Dialer line control surface (used by autodial.js) =====
+  // A 2nd SignalWire session on the same registration, fully independent of the
+  // manual phone: its own call, mute, hold and audio sink. SignalWire/WSS only.
+  function adDial(num, cid) {
+    const n = String(num || '').replace(/[^\d*#+]/g, '');
+    if (!n) { emitAD('failed', { cause: 'bad_number' }); return; }
+    if (isNative()) { emitAD('failed', { cause: 'native_unsupported' }); return; }
+    if (!ua) { ensureUA(); }
+    if (!ua || !registered) { emitAD('failed', { cause: 'not_registered' }); return; }
+    if (adSession) { emitAD('failed', { cause: 'busy' }); return; }
+    const extraHeaders = [];
+    const useCid = (cid || callerId || '').replace(/[^\d+*#]/g, '');
+    if (useCid) {
+      extraHeaders.push('P-Asserted-Identity: <sip:' + useCid + '@' + cfg.domain + '>');
+      extraHeaders.push('X-Caller-ID: ' + useCid);
+    }
+    adMuted = false; adHeld = false; adAnsweredAt = 0;
+    emitAD('calling', { peer: n });
+    try {
+      adPlacing = true; // routes this session's audio to #sip-remote-ad (see newRTCSession)
+      adSession = ua.call('sip:' + n + '@' + cfg.domain, {
+        eventHandlers: {
+          progress: () => emitAD('ringing'),
+          confirmed: () => { adAnsweredAt = Date.now(); emitAD('answered'); },
+          ended: () => { emitAD('ended', { answered: !!adAnsweredAt, duration: adAnsweredAt ? Math.round((Date.now() - adAnsweredAt) / 1000) : 0 }); adAnsweredAt = 0; adSession = null; adMuted = false; adHeld = false; },
+          failed: (e) => { emitAD('failed', { cause: (e && e.cause) || '' }); adAnsweredAt = 0; adSession = null; adMuted = false; adHeld = false; },
+        },
+        mediaConstraints: { audio: true, video: false },
+        pcConfig: { iceServers: cfg.iceServers || [] },
+        extraHeaders,
+      });
+      // Same G.711 forcing as the manual line so SignalWire never transcodes Opus.
+      try { adSession.on('sdp', (e) => { if (e && e.originator === 'local') { try { e.sdp = preferG711(e.sdp); } catch (_) {} } }); } catch (_) {}
+    } catch (e) { emitAD('failed', { cause: 'local' }); adSession = null; }
+    finally { adPlacing = false; }
+  }
+  function adHangup() { if (adSession) { try { adSession.terminate(); } catch (_) {} } }
+  function adSetMute(m) { adMuted = !!m; if (adSession) { try { adMuted ? adSession.mute({ audio: true }) : adSession.unmute({ audio: true }); } catch (_) {} } }
+  function adSetHold(h) { adHeld = !!h; if (adSession) { try { adHeld ? adSession.hold() : adSession.unhold(); } catch (_) {} } }
+
+  window.DialerLine = {
+    dial: adDial,
+    hangup: adHangup,
+    mute: adSetMute, muted: function () { return !!adMuted; },
+    hold: adSetHold, held: function () { return !!adHeld; },
+    busy: function () { return !!adSession; },
+    ready: function () { return !!registered && !adSession && !isNative(); },
     registered: function () { return !!registered; },
-    onEvent: function (cb) { if (typeof cb === 'function') phoneEvtCbs.push(cb); },
+    onEvent: function (cb) { if (typeof cb === 'function') adEvtCbs.push(cb); },
   };
 })();

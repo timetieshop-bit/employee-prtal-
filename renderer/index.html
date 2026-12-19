@@ -393,6 +393,7 @@
         <div class="ph-head-status" id="phone-status">Connecting…</div>
       </div>
       <span class="ph-reg" id="phone-reg"><span class="phone-dot" title="Not registered"></span><span id="phone-reg-tx">…</span></span>
+      <button id="phone-ad-open" class="ph-ad-open" title="Open auto-dialer"><span class="ph-ad-ic">⚡</span><span class="ph-ad-tx">Dialer</span><span id="ph-ad-live" class="ph-ad-live" hidden></span></button>
       <button id="phone-min-btn" class="ph-ic-sm" title="Minimize">—</button>
       <button id="phone-close" class="ph-ic-sm" title="Close">✕</button>
     </div>
@@ -465,6 +466,56 @@
         </div>
         <div class="ph-incall-end">
           <button id="phone-hangup" class="ph-end" title="End call"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.6 10.8a15 15 0 0 0 6.6 6.6l2.2-2.2a1 1 0 0 1 1-.25 11 11 0 0 0 3.4.55 1 1 0 0 1 1 1V20a1 1 0 0 1-1 1A17 17 0 0 1 3 4a1 1 0 0 1 1-1h3.3a1 1 0 0 1 1 1 11 11 0 0 0 .55 3.4 1 1 0 0 1-.25 1z"/></svg></button>
+        </div>
+      </div>
+
+      <!-- AUTO-DIALER (independent 2nd line; opens over the body) -->
+      <div id="ph-pane-autodial" class="ph-autodial" hidden>
+        <div class="ad2-top">
+          <button id="ad-back" class="ad2-back" title="Back to phone">‹</button>
+          <div class="ad2-top-ttl"><span class="ad2-bolt">⚡</span> Auto-dialer</div>
+          <span id="ad2-state" class="ad2-state-chip paused">Paused</span>
+        </div>
+
+        <div class="ad2-seg" role="tablist">
+          <button id="ad-active" class="ad2-seg-btn" role="tab"><span class="ad2-seg-dot"></span>Active</button>
+          <button id="ad-pause" class="ad2-seg-btn on" role="tab">Pause</button>
+        </div>
+
+        <div id="ad-status" class="ad2-status">Paused — press <b>Active</b> to start dialing.</div>
+
+        <!-- idle / between calls -->
+        <div id="ad-idle" class="ad2-idle">
+          <div class="ad2-idle-ic">☎️</div>
+          <div class="ad2-idle-tx">No call in progress</div>
+          <div id="ad-idle-sub" class="ad2-idle-sub">Turn on Active to pull the next lead.</div>
+        </div>
+
+        <!-- live call -->
+        <div id="ad-call" class="ad2-call" hidden>
+          <div class="ad2-lead">
+            <div class="ad2-ava" id="ad-ava">#</div>
+            <div class="ad2-lead-main">
+              <div class="ad2-name" id="ad-lead-name">—</div>
+              <div class="ad2-phone" id="ad-lead-phone">—</div>
+              <div class="ad2-meta" id="ad-lead-meta"></div>
+            </div>
+            <div class="ad2-livewrap">
+              <span class="ad2-live"><span class="ad2-live-dot"></span><span id="ad-call-state">Calling…</span></span>
+              <div class="ad2-timer" id="ad-timer">00:00</div>
+            </div>
+          </div>
+
+          <div id="ad-ctls" class="ad2-ctls" hidden>
+            <button id="ad-mute" class="ad2-ctl"><span class="ad2-ctl-ic">🎙️</span><span class="ad2-ctl-tx">Mute</span></button>
+            <button id="ad-hold" class="ad2-ctl"><span class="ad2-ctl-ic">⏸</span><span class="ad2-ctl-tx">Hold</span></button>
+            <button id="ad-hangup" class="ad2-ctl danger"><span class="ad2-ctl-ic">📵</span><span class="ad2-ctl-tx">End</span></button>
+          </div>
+
+          <div id="ad-dispo-wrap" class="ad2-dispo-wrap" hidden>
+            <div class="ad2-dispo-ttl">Call outcome</div>
+            <div id="ad-dispo" class="ad2-dispo"></div>
+          </div>
         </div>
       </div>
     </div><!-- /.ph-body -->
@@ -640,20 +691,6 @@
       <button id="inb-pause" class="inb-seg-btn">Pause</button>
     </div>
 
-    <!-- Auto-dialer -->
-    <div id="ad-wrap" class="ad-wrap">
-      <div class="ad-head">
-        <span class="ad-title">⚡ Auto-dial</span>
-        <label class="toggle ad-toggle"><input type="checkbox" id="ad-toggle"><span class="slider"></span></label>
-      </div>
-      <div id="ad-status" class="ad-status">Off</div>
-      <div id="ad-lead" class="ad-lead" hidden>
-        <div class="ad-lead-name" id="ad-lead-name">—</div>
-        <div class="ad-lead-phone" id="ad-lead-phone">—</div>
-        <div class="ad-lead-meta" id="ad-lead-meta"></div>
-      </div>
-      <div id="ad-dispo" class="ad-dispo" hidden></div>
-    </div>
     <div class="inb-qline" id="inb-qline">
       <div class="inb-qbubble" id="inb-qbubble"><span id="inb-qcount">0</span></div>
       <div class="inb-qlabel" id="inb-qlabel">no one waiting</div>
@@ -832,6 +869,7 @@
   </div>
 
   <audio id="sip-remote" autoplay></audio>
+  <audio id="sip-remote-ad" autoplay></audio>
 
   <script src="camera.js"></script>
   <script src="agent-monitor.js"></script>

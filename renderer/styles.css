@@ -1605,29 +1605,80 @@ html, body { overflow-x: hidden; }                 /* the whole app never scroll
 .tb-more-menu .badge { position: static; margin-left: auto; }
 .tb-more-menu .cc-switch { margin-left: auto; }
 
-/* ===== Auto-dialer (inside the inbound phone panel) ===== */
-.ad-wrap { margin: 10px 0 2px; padding: 11px 12px; border: 1px solid var(--border, #e3e3e3); border-radius: 12px; background: var(--card2, #f7f9fc); }
-.ad-head { display: flex; align-items: center; gap: 8px; }
-.ad-title { font-size: 13px; font-weight: 700; color: var(--text, #1f2a40); }
-.ad-head .ad-toggle { margin-left: auto; }
-.ad-status { font-size: 12px; font-weight: 600; color: var(--muted, #64748b); margin-top: 7px; }
-.ad-status.live { color: #137333; }
-.ad-status.warn { color: #b45309; }
-.ad-status.idle { color: #2563eb; }
-.ad-lead { margin-top: 9px; padding: 9px 11px; border-radius: 10px; background: #fff; border: 1px solid var(--border, #e3e3e3); }
-.ad-lead-name { font-size: 13.5px; font-weight: 700; color: var(--text, #1f2a40); }
-.ad-lead-phone { font-size: 13px; font-family: ui-monospace, Menlo, Consolas, monospace; color: #334155; margin-top: 1px; }
-.ad-lead-meta { font-size: 11px; color: var(--muted, #64748b); margin-top: 3px; }
-.ad-dispo { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 9px; }
-.ad-dispo-btn { font-size: 12px; font-weight: 600; padding: 8px 6px; border-radius: 8px; border: 1px solid var(--border, #e3e3e3); background: #fff; color: var(--text, #1f2a40); cursor: pointer; transition: .12s; }
-.ad-dispo-btn:hover { border-color: #2563eb; color: #2563eb; background: #eff5ff; }
-.ad-dispo-btn[data-k="dnc"]:hover { border-color: #dc2626; color: #dc2626; background: #fef2f2; }
-.ad-dispo-btn[data-k="sale"] { border-color: #bbf7d0; color: #137333; }
-.ad-dispo-btn[data-k="sale"]:hover { background: #ecfdf3; }
-/* slider toggle for the auto-dialer */
-.ad-toggle { position: relative; display: inline-block; width: 42px; height: 23px; flex: 0 0 auto; cursor: pointer; }
-.ad-toggle input { position: absolute; opacity: 0; width: 0; height: 0; }
-.ad-toggle .slider { position: absolute; inset: 0; border-radius: 999px; background: #cfd4da; transition: .16s; }
-.ad-toggle .slider::before { content: ""; position: absolute; top: 2px; left: 2px; width: 19px; height: 19px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.3); transition: .16s; }
-.ad-toggle input:checked + .slider { background: #2563eb; }
-.ad-toggle input:checked + .slider::before { transform: translateX(19px); }
+
+/* ===== Auto-dialer (2nd line inside the Phone 1 panel) ===== */
+/* header "Auto-dialer" button */
+.ph-ad-open { display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 9px; border: 0; border-radius: 999px; cursor: pointer; white-space: nowrap;
+  background: linear-gradient(135deg, #f59e0b, #f97316); color: #fff; font-size: 11.5px; font-weight: 700; box-shadow: 0 2px 6px rgba(249,115,22,.35); }
+.ph-ad-open:hover { filter: brightness(1.05); }
+.ph-ad-ic { font-size: 13px; line-height: 1; }
+.ph-ad-tx { line-height: 1; }
+.ph-ad-live { width: 8px; height: 8px; border-radius: 50%; background: #fff; box-shadow: 0 0 0 2px rgba(255,255,255,.4); }
+.ph-ad-live.call { background: #fff; animation: adpulse 1.1s infinite; }
+@keyframes adpulse { 0%,100% { opacity: 1; } 50% { opacity: .35; } }
+
+/* overlay pane */
+.ph-autodial { position: absolute; inset: 0; z-index: 9; display: flex; flex-direction: column; gap: 12px; padding: 14px; overflow-y: auto;
+  background: linear-gradient(180deg, #fff 0%, #fafbff 100%); }
+.ad2-top { display: flex; align-items: center; gap: 10px; }
+.ad2-back { width: 30px; height: 30px; border: 1px solid #e5e7eb; background: #fff; border-radius: 9px; font-size: 20px; line-height: 1; color: #334155; cursor: pointer; }
+.ad2-back:hover { background: #f1f5f9; }
+.ad2-top-ttl { font-size: 15px; font-weight: 800; color: #0f172a; display: flex; align-items: center; gap: 5px; }
+.ad2-bolt { color: #f59e0b; }
+.ad2-state-chip { margin-left: auto; font-size: 11px; font-weight: 800; padding: 4px 11px; border-radius: 999px; letter-spacing: .02em; }
+.ad2-state-chip.paused { background: #f1f5f9; color: #64748b; }
+.ad2-state-chip.active { background: #e0edff; color: #1d4ed8; }
+.ad2-state-chip.live { background: #dcfce7; color: #15803d; }
+
+/* Active / Pause segmented */
+.ad2-seg { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 4px; background: #eef1f6; border-radius: 12px; }
+.ad2-seg-btn { display: inline-flex; align-items: center; justify-content: center; gap: 7px; height: 40px; border: 0; border-radius: 9px; background: transparent; color: #475569; font-size: 14px; font-weight: 700; cursor: pointer; transition: .14s; }
+.ad2-seg-btn:hover { color: #0f172a; }
+.ad2-seg-dot { width: 9px; height: 9px; border-radius: 50%; background: #94a3b8; }
+#ad-active.on { background: linear-gradient(135deg, #16a34a, #22c55e); color: #fff; box-shadow: 0 2px 8px rgba(34,197,94,.4); }
+#ad-active.on .ad2-seg-dot { background: #fff; animation: adpulse 1.1s infinite; }
+#ad-pause.on { background: #fff; color: #0f172a; box-shadow: 0 1px 3px rgba(0,0,0,.12); }
+
+.ad2-status { font-size: 12.5px; font-weight: 600; color: #64748b; min-height: 16px; }
+.ad2-status.go { color: #15803d; }
+.ad2-status.warn { color: #b45309; }
+.ad2-status.idle { color: #2563eb; }
+.ad2-status b { font-weight: 800; }
+
+/* idle placeholder */
+.ad2-idle { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; text-align: center; padding: 26px 10px; border: 1px dashed #dbe2ea; border-radius: 14px; background: #fff; }
+.ad2-idle-ic { font-size: 30px; opacity: .55; }
+.ad2-idle-tx { font-size: 14px; font-weight: 700; color: #334155; }
+.ad2-idle-sub { font-size: 12px; color: #94a3b8; }
+
+/* live call card */
+.ad2-call { display: flex; flex-direction: column; gap: 12px; }
+.ad2-lead { display: flex; align-items: center; gap: 12px; padding: 13px; border-radius: 14px; background: #fff; border: 1px solid #e8edf3; box-shadow: 0 2px 10px rgba(15,23,42,.05); }
+.ad2-ava { flex: 0 0 auto; width: 46px; height: 46px; border-radius: 13px; display: flex; align-items: center; justify-content: center; font-size: 16px; font-weight: 800; color: #fff; background: linear-gradient(135deg, #6366f1, #8b5cf6); }
+.ad2-lead-main { min-width: 0; flex: 1; }
+.ad2-name { font-size: 15px; font-weight: 800; color: #0f172a; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ad2-phone { font-size: 13px; font-family: ui-monospace, Menlo, Consolas, monospace; color: #334155; margin-top: 1px; }
+.ad2-meta { font-size: 11px; color: #94a3b8; margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ad2-livewrap { flex: 0 0 auto; text-align: right; }
+.ad2-live { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 800; color: #15803d; }
+.ad2-live-dot { width: 7px; height: 7px; border-radius: 50%; background: #22c55e; animation: adpulse 1.1s infinite; }
+.ad2-timer { font-size: 15px; font-weight: 800; color: #0f172a; font-variant-numeric: tabular-nums; margin-top: 3px; }
+
+/* in-call controls */
+.ad2-ctls { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
+.ad2-ctl { display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 11px 4px; border: 1px solid #e5e7eb; border-radius: 12px; background: #fff; color: #334155; font-size: 12px; font-weight: 700; cursor: pointer; transition: .12s; }
+.ad2-ctl:hover { border-color: #cbd5e1; background: #f8fafc; }
+.ad2-ctl.active { border-color: #f59e0b; background: #fff7ed; color: #b45309; }
+.ad2-ctl-ic { font-size: 18px; line-height: 1; }
+.ad2-ctl.danger { border-color: #fecaca; color: #dc2626; }
+.ad2-ctl.danger:hover { background: #fef2f2; }
+
+/* disposition */
+.ad2-dispo-wrap { border-top: 1px solid #eef1f6; padding-top: 11px; }
+.ad2-dispo-ttl { font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: .05em; color: #94a3b8; margin-bottom: 8px; }
+.ad2-dispo { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
+.ad2-dispo-btn { font-size: 12.5px; font-weight: 700; padding: 10px 6px; border-radius: 10px; border: 1px solid #e5e7eb; background: #fff; color: #1f2a40; cursor: pointer; transition: .12s; }
+.ad2-dispo-btn:hover { border-color: #2563eb; color: #2563eb; background: #eff5ff; }
+.ad2-dispo-btn[data-k="sale"] { border-color: #bbf7d0; color: #15803d; }
+.ad2-dispo-btn[data-k="sale"]:hover { background: #ecfdf3; border-color: #22c55e; }
+.ad2-dispo-btn[data-k="dnc"]:hover { border-color: #dc2626; color: #dc2626; background: #fef2f2; }
