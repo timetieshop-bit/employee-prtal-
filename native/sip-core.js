@@ -641,26 +641,38 @@ class SipPhone extends EventEmitter {
     this._send(lines.join('\r\n'));
   }
 
-  // ---------- DTMF via SIP INFO ----------
+  // ---------- DTMF ----------
+  // Default is RFC-2833 (telephone-event in the RTP stream) — which is what offerSdp
+  // advertises (payload 101) and what the trunk negotiated, so it's delivered
+  // reliably. The old SIP-INFO path (application/dtmf-relay) is kept as a fallback:
+  // set cfg.dtmfMode = 'info' to use only INFO, or 'both' to send both. The previous
+  // behaviour was INFO-only against an RFC-2833 SDP, which is why digits landed only
+  // intermittently.
   sendDtmf(digits) {
     const d = this.dialog; if (!d || d.state !== 'answered') return;
-    for (const dg of String(digits).replace(/[^0-9*#A-Da-d]/g, '')) {
-      const body = `Signal=${dg}\r\nDuration=160\r\n`;
-      const cseq = this.cseq.INFO++;
-      const lines = [
-        `INFO ${d.remoteTarget || d.uri} SIP/2.0`,
-        this._via(rnd(8)),
-        `Max-Forwards: 70`,
-        ...this._routeLines(d),
-        `From: <sip:${(d && d.fromUser) || this.user}@${this.cfg.domain}>;tag=${this.fromTag}`,
-        `To: <${d.uri}>` + (d.toTag ? `;tag=${d.toTag}` : ''),
-        `Call-ID: ${d.callId}`,
-        `CSeq: ${cseq} INFO`,
-        `Content-Type: application/dtmf-relay`,
-        `Content-Length: ${Buffer.byteLength(body)}`, '', body,
-      ];
-      this._send(lines.join('\r\n'));
+    const mode = (this.cfg && this.cfg.dtmfMode) || 'rfc2833';
+    const clean = String(digits).replace(/[^0-9*#A-Da-d]/g, '');
+    for (const dg of clean) {
+      if (mode === 'rfc2833' || mode === 'both') { if (this.rtp) this.rtp.queueDtmf(dg); }
+      if (mode === 'info' || mode === 'both') { this._sendInfoDtmf(d, dg); }
     }
+  }
+  _sendInfoDtmf(d, dg) {
+    const body = `Signal=${dg}\r\nDuration=160\r\n`;
+    const cseq = this.cseq.INFO++;
+    const lines = [
+      `INFO ${d.remoteTarget || d.uri} SIP/2.0`,
+      this._via(rnd(8)),
+      `Max-Forwards: 70`,
+      ...this._routeLines(d),
+      `From: <sip:${(d && d.fromUser) || this.user}@${this.cfg.domain}>;tag=${this.fromTag}`,
+      `To: <${d.uri}>` + (d.toTag ? `;tag=${d.toTag}` : ''),
+      `Call-ID: ${d.callId}`,
+      `CSeq: ${cseq} INFO`,
+      `Content-Type: application/dtmf-relay`,
+      `Content-Length: ${Buffer.byteLength(body)}`, '', body,
+    ];
+    this._send(lines.join('\r\n'));
   }
 
   writeMic(pcm) { if (this.rtp) this.rtp.writePcm(pcm); }
@@ -866,6 +878,11 @@ class RtpSession {
     this.ssrc = Math.floor(Math.random() * 2 ** 31);
     this.txQueue = []; this.txTimer = null; this.muted = false;
     this._latched = false;
+    this._txSamples = 0;                 // queued send-backlog, for jitter/latency control
+    this.dtmfPayload = 101;              // RFC-2833 telephone-event PT (what offerSdp advertises)
+    this._dtmfQ = [];                    // queued DTMF events to emit in-RTP
+    this._dtmfCur = null;                // event currently being sent
+    this._dtmfGap = 0;                   // inter-digit silence ticks
   }
   advIp() { return this.pubIp || this.localIp; }
   advPort() { return this.pubPort || this.localPort; }
@@ -919,25 +936,71 @@ class RtpSession {
   writePcm(pcm) { // Int16Array, 8kHz mono; chunked into 160-sample frames
     if (!this.remoteIp) return;
     this.txQueue.push(pcm);
+    this._txSamples += pcm.length;
+    // Bound the send backlog. The mic worklet runs on the precise 8 kHz audio clock
+    // while the 20 ms send timer drifts slightly slower, so without this the queue —
+    // and the mouth-to-ear delay the customer hears — grows without limit over a call
+    // (and bursty delivery turns into choppy/garbled outbound audio). When the backlog
+    // passes 200 ms, drop the oldest audio down to ~50 ms: latency snaps back and stays
+    // there, with only a brief, rare resync. (Same fix the inbound switch already uses.)
+    const HIGH = 1600, LOW = 400; // samples @ 8kHz → 200ms high-water, 50ms target
+    if (this._txSamples > HIGH) {
+      while (this._txSamples > LOW && this.txQueue.length > 1) this._txSamples -= this.txQueue.shift().length;
+    }
+  }
+  queueDtmf(digit) { // RFC-2833: queue a telephone-event to emit in the RTP stream
+    const MAP = { '0': 0, '1': 1, '2': 2, '3': 3, '4': 4, '5': 5, '6': 6, '7': 7, '8': 8, '9': 9, '*': 10, '#': 11, 'A': 12, 'B': 13, 'C': 14, 'D': 15 };
+    const ev = MAP[String(digit).toUpperCase()];
+    if (ev === undefined) return;
+    this._dtmfQ.push({ event: ev, total: 10, tick: 0, tsBase: 0 }); // ~200ms tone, last 3 packets carry the end bit
+  }
+  _sendDtmfPacket(ev) {
+    if (!this.remoteIp) return;
+    const marker = ev.tick === 0;                       // first packet of the event
+    const endBit = ev.tick >= ev.total - 3;             // last 3 packets = end (retransmitted for reliability)
+    const dur = Math.min((ev.tick + 1) * 160, ev.total * 160);
+    const pkt = Buffer.allocUnsafe(16);
+    pkt[0] = 0x80;
+    pkt[1] = (marker ? 0x80 : 0x00) | (this.dtmfPayload & 0x7f); // marker bit + telephone-event PT
+    pkt.writeUInt16BE(this.seq & 0xffff, 2); this.seq = (this.seq + 1) & 0xffff;
+    pkt.writeUInt32BE(ev.tsBase >>> 0, 4);              // SAME timestamp for every packet of one event
+    pkt.writeUInt32BE(this.ssrc >>> 0, 8);
+    pkt[12] = ev.event & 0x0f;                          // event (digit)
+    pkt[13] = (endBit ? 0x80 : 0x00) | 0x0a;            // E bit + volume (-10 dBm0)
+    pkt.writeUInt16BE(dur & 0xffff, 14);                // duration so far, in timestamp units
+    try { this.sock.send(pkt, this.remotePort, this.remoteIp); } catch (_) {}
   }
   startSending() {
     if (this.txTimer) return;
-    let carry = new Int16Array(0);
     this.txTimer = setInterval(() => {
-      // assemble 160-sample (20ms) frame
-      let need = 160;
-      let frame = new Int16Array(160);
-      let off = 0;
-      // prepend carry
-      if (carry.length) { const n = Math.min(carry.length, need); frame.set(carry.subarray(0, n), 0); off = n; carry = carry.subarray(n); }
+      // DTMF (RFC-2833) has priority over audio: while a digit is playing we send
+      // telephone-event packets in place of audio frames, on the same seq/ssrc, with
+      // the timestamp frozen for the whole event — exactly as the SDP promises.
+      if (this._dtmfCur) {
+        this._sendDtmfPacket(this._dtmfCur);
+        if (++this._dtmfCur.tick >= this._dtmfCur.total) {
+          this.ts = (this._dtmfCur.tsBase + this._dtmfCur.total * 160) >>> 0; // advance past the event
+          this._dtmfCur = null; this._dtmfGap = 2;      // short gap so repeated digits don't merge
+        }
+        return;
+      }
+      if (this._dtmfGap > 0) { this._dtmfGap--; }        // this tick is an inter-digit gap (send silence/audio)
+      else if (this._dtmfQ.length) {
+        this._dtmfCur = this._dtmfQ.shift();
+        this._dtmfCur.tsBase = this.ts; this._dtmfCur.tick = 0;
+        this._sendDtmfPacket(this._dtmfCur); this._dtmfCur.tick = 1;
+        return;
+      }
+      // assemble a 160-sample (20ms) audio frame
+      let frame = new Int16Array(160); let off = 0;
       while (off < 160 && this.txQueue.length) {
         const q = this.txQueue[0];
         const n = Math.min(q.length, 160 - off);
-        frame.set(q.subarray(0, n), off); off += n;
+        frame.set(q.subarray(0, n), off); off += n; this._txSamples -= n;
         if (n < q.length) { this.txQueue[0] = q.subarray(n); } else this.txQueue.shift();
       }
-      // if underrun, rest stays zero (silence)
-      if (this.muted) frame = new Int16Array(160);
+      if (this._txSamples < 0) this._txSamples = 0;
+      if (this.muted) frame = new Int16Array(160);      // if underrun, the rest stays silence
       this._sendFrame(frame);
     }, 20);
   }
