@@ -126,6 +126,9 @@ contextBridge.exposeInMainWorld('portal', {
   vaultAdd: (data) => ipcRenderer.invoke('vault:add', data),
   dialerNext: () => ipcRenderer.invoke('dialer:next'),
   dialerResult: (data) => ipcRenderer.invoke('dialer:result', data),
+  broadcastIdentity: () => ipcRenderer.invoke('broadcast:identity'),
+  broadcastActive: (active) => ipcRenderer.invoke('broadcast:active', { active }),
+  broadcastDispo: (data) => ipcRenderer.invoke('broadcast:dispo', data),
 
   // Native (UDP) softphone — direct-to-trunk, no WSS. Audio bridged over IPC.
   nativeStart: (cfg) => ipcRenderer.invoke('native:start', cfg),

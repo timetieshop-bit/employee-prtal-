@@ -1498,6 +1498,19 @@ ipcMain.handle('dialer:result', async (_e, data) => {
   try { return await apiCall('dialer_result.php', 'POST', data || {}); }
   catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
 });
+// ---- Voice broadcast (press-1): outbound-line SIP identity + Active heartbeat + disposition ----
+ipcMain.handle('broadcast:identity', async () => {
+  try { return await apiCall('broadcast_agent_state.php', 'GET'); }
+  catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
+});
+ipcMain.handle('broadcast:active', async (_e, data) => {
+  try { return await apiCall('broadcast_agent_state.php', 'POST', { active: (data && data.active) ? 1 : 0 }); }
+  catch (e) { return { ok: false }; }
+});
+ipcMain.handle('broadcast:dispo', async (_e, data) => {
+  try { return await apiCall('broadcast_dispo.php', 'POST', data || {}); }
+  catch (e) { return { ok: false }; }
+});
 
 // Manually add a credential from the password manager (user typed site + login).
 ipcMain.handle('vault:add', async (_e, data) => {
