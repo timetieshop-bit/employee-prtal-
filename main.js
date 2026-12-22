@@ -1719,6 +1719,35 @@ ipcMain.handle('inbound:stop', () => { if (inboundPhone) { try { inboundPhone.st
 // call audio down the dedicated port (off the renderer main thread) instead of IPC.
 ipcMain.handle('inbound:useSab', (_e, on) => { inbAudioSab = !!on; return { ok: true }; });
 
+// ---- Outbound line (press-1 broadcast): a SECOND InboundPhone registered to the
+// /obws switch, plain-RTP (not WebRTC) so the switch's G.711 offer is accepted.
+// Fully independent of the inbound ACD phone.
+let obPhone = null;
+ipcMain.handle('obline:start', (_e, cfg) => {
+  try {
+    if (!cfg || !cfg.ext || !cfg.wssUrl) return { ok: false };
+    if (obPhone) {
+      const c = obPhone.cfg || {};
+      if (c.ext === cfg.ext && c.wssUrl === cfg.wssUrl) return { ok: true };
+      try { obPhone.stop(); } catch (_) {} obPhone = null;
+    }
+    try { cfg.version = app.getVersion(); } catch (_) {}
+    obPhone = new InboundPhone(cfg);
+    ['registered', 'registerFailed', 'incoming', 'answered', 'ended', 'status', 'debug']
+      .forEach((ev) => obPhone.on(ev, (arg) => nativeSend('obline:event', Object.assign({ type: ev }, (arg && typeof arg === 'object') ? arg : { text: arg }))));
+    obPhone.on('audio', (pcm) => nativeSend('obline:audio', Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength)));
+    obPhone.start();
+    return { ok: true };
+  } catch (e) { return { ok: false, error: String(e && e.message || e) }; }
+});
+ipcMain.handle('obline:answer', () => { if (obPhone) obPhone.answer(); return { ok: true }; });
+ipcMain.handle('obline:hangup', () => { if (obPhone) obPhone.hangup(); return { ok: true }; });
+ipcMain.handle('obline:hold', (_e, on) => { if (obPhone && obPhone.hold) obPhone.hold(!!on); return { ok: true }; });
+ipcMain.handle('obline:mute', (_e, on) => { if (obPhone) obPhone.mute(!!on); return { ok: true }; });
+ipcMain.handle('obline:dtmf', (_e, d) => { if (obPhone && obPhone.sendDtmf) obPhone.sendDtmf(d); return { ok: true }; });
+ipcMain.handle('obline:stop', () => { if (obPhone) { try { obPhone.stop(); } catch (_) {} obPhone = null; } return { ok: true }; });
+ipcMain.on('obline:mic', (_e, u8) => { if (obPhone) { const b = Buffer.from(u8); try { obPhone.writeMic(new Int16Array(b.buffer, b.byteOffset, Math.floor(b.byteLength / 2))); } catch (_) {} } });
+
 // Main-process event-loop lag monitor (diagnostic). If this 1 s tick fires late, the
 // Node main loop was blocked — which stalls RTP receive/decode and the audio feed to
 // the worker, starving playback even with the SAB pipeline active. Only logs real

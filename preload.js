@@ -88,6 +88,18 @@ contextBridge.exposeInMainWorld('portal', {
   onInboundAudio: (cb) => ipcRenderer.on('inbound:audio', (_e, buf) => cb(buf)),
   inboundMic: (u8) => ipcRenderer.send('inbound:mic', u8),
 
+  // Outbound line (press-1 broadcast) — second native phone on the /obws switch.
+  oblineStart: (cfg) => ipcRenderer.invoke('obline:start', cfg),
+  oblineAnswer: () => ipcRenderer.invoke('obline:answer'),
+  oblineHangup: () => ipcRenderer.invoke('obline:hangup'),
+  oblineHold: (on) => ipcRenderer.invoke('obline:hold', on),
+  oblineMute: (on) => ipcRenderer.invoke('obline:mute', on),
+  oblineDtmf: (d) => ipcRenderer.invoke('obline:dtmf', d),
+  oblineStop: () => ipcRenderer.invoke('obline:stop'),
+  onOblineEvent: (cb) => ipcRenderer.on('obline:event', (_e, ev) => cb(ev)),
+  onOblineAudio: (cb) => ipcRenderer.on('obline:audio', (_e, buf) => cb(buf)),
+  oblineMic: (u8) => ipcRenderer.send('obline:mic', u8),
+
   // Live supervision: fires true/false as an admin starts/stops watching this screen.
   onSuperviseState: (cb) => ipcRenderer.on('supervise:state', (_e, on) => cb(!!on)),
   // Report viewport size + active browser-tab geometry so injected clicks land right.

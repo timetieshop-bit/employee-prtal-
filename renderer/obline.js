@@ -1,19 +1,18 @@
 // obline.js — the agent's OUTBOUND LINE for the voice-broadcast (press-1) feature.
 //
-// A dedicated JsSIP phone that registers to the in-house OUTBOUND switch over its
-// own WSS (/obws) — separate from the manual Phone 1 (SignalWire) and the inbound
-// phone. When the agent turns the dialer Active, this registers and advertises the
-// agent as available; when the broadcast switch connects a customer who pressed the
-// connect key, it arrives here as an incoming call, is auto-answered, and shown in
-// the dialer pane with the disposition buttons. Nothing in phone.js/autodial.js is
-// touched — this only READS the Active/Pause buttons to know when to be available.
+// It drives a dedicated NATIVE phone (a second InboundPhone in the main process,
+// registered to the /obws switch over plain-RTP SIP-over-WS — NOT WebRTC/JsSIP,
+// which the switch's G.711 offer can't negotiate). When the agent turns the dialer
+// Active this registers + advertises availability; when the switch connects a press-1
+// customer, it arrives as an incoming call, is auto-answered, and shown in the dialer
+// pane with Mute / Hold / End + dispositions. Audio runs through OblineAudio.
+// Nothing in phone.js / autodial.js / inbound is touched — it only READS the
+// Active/Pause buttons to know when to be available.
 (function obline() {
   const P = window.portal;
   const $ = (id) => document.getElementById(id);
-  if (!P || !P.broadcastIdentity) return;
-
-  let ua = null, ident = null, enabled = false, hbTimer = null;
-  let curSession = null, curMeta = null;
+  const pane = $('ph-pane-autodial');
+  if (!pane || !P || !P.oblineStart) return;
 
   const DISPOSITIONS = [
     ['sale', 'Sale'], ['interested', 'Interested'], ['callback', 'Callback'],
@@ -21,8 +20,9 @@
     ['dnc', 'Do not call'], ['other', 'Other'],
   ];
 
-  // ---------- UI (a card injected into the auto-dialer pane) ----------
-  function pane() { return $('ph-pane-autodial') || document.body; }
+  let enabled = false, started = false, hbTimer = null, onCall = false, curCaller = '';
+
+  // ---------- UI card ----------
   function card() {
     let c = $('ob-card');
     if (!c) {
@@ -30,117 +30,97 @@
       c.id = 'ob-card'; c.className = 'ob-card'; c.hidden = true;
       c.innerHTML = `
         <div class="ob-top"><span class="ob-badge">📣 Broadcast call</span><span id="ob-state" class="ob-state">—</span></div>
+        <div id="ob-wait" class="ob-wait" hidden></div>
         <div class="ob-lead"><div class="ad2-ava" id="ob-ava">#</div>
           <div class="ad2-lead-main"><div class="ad2-name" id="ob-name">Customer</div>
-            <div class="ad2-phone" id="ob-phone"></div><div class="ad2-meta" id="ob-meta"></div></div>
+            <div class="ad2-phone" id="ob-phone"></div></div>
           <div class="ad2-timer" id="ob-timer">00:00</div></div>
         <div class="ob-ctls"><button class="ad2-ctl" id="ob-mute"><span class="ad2-ctl-ic">🎙️</span><span class="ad2-ctl-tx">Mute</span></button>
+          <button class="ad2-ctl" id="ob-hold"><span class="ad2-ctl-ic">⏸</span><span class="ad2-ctl-tx">Hold</span></button>
           <button class="ad2-ctl danger" id="ob-end"><span class="ad2-ctl-ic">📵</span><span class="ad2-ctl-tx">End</span></button></div>
         <div class="ad2-dispo-wrap"><div class="ad2-dispo-ttl">Call outcome</div><div class="ad2-dispo" id="ob-dispo"></div></div>`;
-      pane().appendChild(c);
+      pane.appendChild(c);
       c.querySelector('#ob-dispo').innerHTML = DISPOSITIONS.map((d) => `<button class="ad2-dispo-btn" data-k="${d[0]}">${d[1]}</button>`).join('');
       c.querySelector('#ob-dispo').addEventListener('click', (e) => { const b = e.target.closest('.ad2-dispo-btn'); if (b) finish(b.dataset.k); });
-      c.querySelector('#ob-end').addEventListener('click', () => { if (curSession) try { curSession.terminate(); } catch (_) {} });
+      c.querySelector('#ob-end').addEventListener('click', () => { P.oblineHangup(); });
       c.querySelector('#ob-mute').addEventListener('click', () => toggleMute());
+      c.querySelector('#ob-hold').addEventListener('click', () => toggleHold());
     }
     return c;
   }
-  const initials = (n) => (String(n || '').trim().split(/\s+/).map((w) => w[0]).join('').slice(0, 2).toUpperCase() || '#');
+  const initials = (n) => (String(n || '').trim().replace(/[^\d]/g, '').slice(-2) || '#');
   let tmr = null, tmrStart = 0;
   function startTimer() { tmrStart = Date.now(); if (tmr) return; tmr = setInterval(() => { const s = Math.floor((Date.now() - tmrStart) / 1000); const t = $('ob-timer'); if (t) t.textContent = String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0'); }, 500); }
   function stopTimer() { if (tmr) { clearInterval(tmr); tmr = null; } const t = $('ob-timer'); if (t) t.textContent = '00:00'; }
-  function showCard(meta) {
+  function showCard(caller, state) {
     const c = card(); c.hidden = false;
-    $('ob-name').textContent = meta.caller || 'Customer';
-    $('ob-phone').textContent = meta.caller || '';
-    $('ob-ava').textContent = initials(meta.caller);
-    $('ob-meta').textContent = meta.campaign ? ('Campaign ' + meta.campaign) : 'Voice broadcast';
-    $('ob-state').textContent = 'Connected';
-    try { pane().hidden = false; } catch (_) {}
+    $('ob-name').textContent = caller || 'Customer';
+    $('ob-phone').textContent = caller || '';
+    $('ob-ava').textContent = initials(caller);
+    $('ob-state').textContent = state || 'Connected';
+    try { pane.hidden = false; } catch (_) {}
   }
   function hideCard() { const c = $('ob-card'); if (c) c.hidden = true; stopTimer(); }
-  function toggleMute() {
-    if (!curSession) return;
-    const b = $('ob-mute'); const muted = b.classList.toggle('active');
-    try { muted ? curSession.mute({ audio: true }) : curSession.unmute({ audio: true }); } catch (_) {}
-    b.querySelector('.ad2-ctl-ic').textContent = muted ? '🔇' : '🎙️';
-    b.querySelector('.ad2-ctl-tx').textContent = muted ? 'Muted' : 'Mute';
+  let muted = false, held = false;
+  function toggleMute() { muted = !muted; P.oblineMute(muted); const b = $('ob-mute'); if (b) { b.classList.toggle('active', muted); b.querySelector('.ad2-ctl-ic').textContent = muted ? '🔇' : '🎙️'; b.querySelector('.ad2-ctl-tx').textContent = muted ? 'Muted' : 'Mute'; } }
+  function toggleHold() { held = !held; P.oblineHold(held); const b = $('ob-hold'); if (b) { b.classList.toggle('active', held); b.querySelector('.ad2-ctl-tx').textContent = held ? 'Resume' : 'Hold'; } $('ob-state').textContent = held ? 'On hold' : 'Connected'; }
+
+  // ---------- phone events ----------
+  if (P.onOblineEvent) P.onOblineEvent((ev) => {
+    if (!ev) return;
+    if (ev.type === 'incoming') {
+      curCaller = ev.caller || '';
+      onCall = true; muted = false; held = false;
+      try { window.OblineAudio && window.OblineAudio.start(); } catch (_) {}
+      P.oblineAnswer();
+      showCard(curCaller, 'Connecting…');
+    } else if (ev.type === 'answered') {
+      onCall = true; showCard(curCaller, 'Connected'); startTimer(); beat(true); // refresh on-hold count now
+    } else if (ev.type === 'ended' || ev.type === 'failed') {
+      endSession();
+    }
+  });
+  function endSession() {
+    hideCard();
+    onCall = false; curCaller = ''; muted = false; held = false;
+    updateWaiting(0);
+    const m = $('ob-mute'); if (m) { m.classList.remove('active'); m.querySelector('.ad2-ctl-ic').textContent = '🎙️'; m.querySelector('.ad2-ctl-tx').textContent = 'Mute'; }
+    const h = $('ob-hold'); if (h) { h.classList.remove('active'); h.querySelector('.ad2-ctl-tx').textContent = 'Hold'; }
+    try { window.OblineAudio && window.OblineAudio.stop(); } catch (_) {}
+    if (!enabled) P.oblineStop();
+  }
+  async function finish(dispo) {
+    try { await P.broadcastDispo({ disposition: dispo }); } catch (_) {}
+    P.oblineHangup();
+    endSession();
   }
 
-  // ---------- registration ----------
+  // ---------- register / availability ----------
   async function enable() {
     if (enabled) return;
     let r; try { r = await P.broadcastIdentity(); } catch (_) { r = null; }
-    if (!r || !r.ok || !r.enabled || !r.sip || !r.sip.wss || !r.sip.ext) return; // not opted in / not configured
-    ident = r;
-    if (!window.JsSIP || !window.JsSIP.UA) return;
-    try {
-      const domain = (function () { try { return new URL(r.sip.wss).host; } catch (_) { return r.sip.host || 'outbound'; } })();
-      const socket = new window.JsSIP.WebSocketInterface(r.sip.wss);
-      ua = new window.JsSIP.UA({
-        sockets: [socket],
-        uri: 'sip:' + r.sip.ext + '@' + domain,
-        authorization_user: r.sip.ext,
-        password: r.sip.secret,
-        display_name: r.sip.ext,
-        register: true,
-        session_timers: false,
-        user_agent: 'EmplPortalOutboundLine/1.0',
-      });
-      ua.on('newRTCSession', (e) => { if (e.originator === 'remote') onIncoming(e.session, e.request); });
-      ua.start();
-      enabled = true;
-      beat(true);
-      if (hbTimer) clearInterval(hbTimer);
-      hbTimer = setInterval(() => beat(true), 20000); // keep the Active flag fresh
-    } catch (_) { ua = null; }
+    if (!r || !r.ok || !r.enabled || !r.sip || !r.sip.ext || !r.sip.wss) return; // not opted in / not configured
+    const sip = r.sip;
+    const cfg = { ext: sip.ext, secret: sip.secret, serviceHost: sip.host || (function () { try { return new URL(sip.wss).hostname; } catch (_) { return ''; } })(), servicePort: sip.port || 5090, wssUrl: sip.wss };
+    const res = await P.oblineStart(cfg);
+    if (!res || !res.ok) return;
+    enabled = true; started = true;
+    beat(true);
+    if (hbTimer) clearInterval(hbTimer);
+    hbTimer = setInterval(() => beat(true), 4000); // also refreshes the live on-hold count
   }
   function disable() {
     enabled = false;
     beat(false);
     if (hbTimer) { clearInterval(hbTimer); hbTimer = null; }
-    // Let any live call finish; just stop registering/being available.
-    if (ua && !curSession) { try { ua.stop(); } catch (_) {} ua = null; }
+    if (!onCall) { try { P.oblineStop(); } catch (_) {} started = false; } // keep a live call; deregister when idle
   }
-  function beat(active) { try { P.broadcastActive(active); } catch (_) {} }
-
-  // ---------- incoming broadcast call ----------
-  function onIncoming(session, request) {
-    // This UA is dedicated to the outbound switch — every call it receives IS a
-    // press-1 connect, so answer unconditionally. (Do NOT gate on the X-Broadcast
-    // header: some SIP stacks don't expose custom headers via getHeader, and
-    // rejecting here made the switch re-ring in a tight loop.)
-    if (curSession) { try { session.terminate({ status_code: 486 }); } catch (_) {} return; } // already on one
-    curSession = session;
-    const gh = (n) => { try { return (request && request.getHeader) ? request.getHeader(n) : null; } catch (_) { return null; } };
-    curMeta = {
-      campaign: gh('X-Campaign') ? decodeURIComponent(gh('X-Campaign')) : '',
-      lead: gh('X-Lead') ? decodeURIComponent(gh('X-Lead')) : '',
-      caller: gh('X-Caller') || '',
-    };
-    const attach = (pc) => { try { pc.addEventListener('track', (ev) => { if (ev.streams && ev.streams[0]) { const el = $('sip-remote-ob'); if (el) el.srcObject = ev.streams[0]; } }); } catch (_) {} };
-    session.on('peerconnection', (e) => attach(e.peerconnection));
-    session.on('accepted', () => { showCard(curMeta); startTimer(); });
-    session.on('confirmed', () => { showCard(curMeta); startTimer(); });
-    session.on('ended', () => endSession());
-    session.on('failed', (e) => { try { console.warn('[obline] call failed', e && e.cause); } catch (_) {} endSession(); });
-    try {
-      session.answer({ mediaConstraints: { audio: true, video: false }, pcConfig: { iceServers: [] } });
-      if (session.connection) attach(session.connection);
-      showCard(curMeta);
-    } catch (err) { try { console.error('[obline] answer failed', err); } catch (_) {} endSession(); }
-  }
-  function endSession() {
-    hideCard();
-    curSession = null; curMeta = null;
-    const b = $('ob-mute'); if (b) { b.classList.remove('active'); b.querySelector('.ad2-ctl-ic').textContent = '🎙️'; b.querySelector('.ad2-ctl-tx').textContent = 'Mute'; }
-    if (!enabled && ua) { try { ua.stop(); } catch (_) {} ua = null; } // disabled while on a call — now clean up
-  }
-  async function finish(dispo) {
-    const meta = curMeta;
-    try { if (meta) await P.broadcastDispo({ lead_id: meta.lead, campaign_id: meta.campaign, disposition: dispo }); } catch (_) {}
-    if (curSession) { try { curSession.terminate(); } catch (_) {} }
-    endSession();
+  async function beat(active) { try { const r = await P.broadcastActive(active); updateWaiting(r && r.waiting); } catch (_) {} }
+  function updateWaiting(n) {
+    const el = $('ob-wait'); if (!el) return;
+    n = parseInt(n, 10) || 0;
+    if (onCall && n > 0) { el.hidden = false; el.innerHTML = '<span class="ob-wait-dot"></span><b>' + n + '</b> ' + (n === 1 ? 'caller' : 'callers') + ' waiting on hold'; }
+    else el.hidden = true;
   }
 
   // ---------- hook the dialer Active/Pause (from autodial.js) ----------
@@ -148,7 +128,6 @@
     const act = $('ad-active'), pau = $('ad-pause');
     if (act) act.addEventListener('click', enable);
     if (pau) pau.addEventListener('click', disable);
-    // If the pane isn't present yet, retry shortly (scripts load in order, but be safe).
     if (!act && !pau) setTimeout(wireActive, 800);
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', wireActive); else wireActive();
