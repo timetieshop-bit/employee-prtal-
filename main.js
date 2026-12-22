@@ -1595,19 +1595,44 @@ ipcMain.handle('sv:frame', async (_e, uid) => {
 // talks with them two-way. Screen frames and audio chunks relay over HTTP, the
 // same model as supervision. ----
 let trainSharing = false, trainBusy = false, trainCapTimer = null, trainHbTimer = null;
+// Report the share's health to the admin's own UI (train.js) every tick, so a
+// silent failure (capture returns black/hangs, the upload is rejected, nobody is
+// receiving) is VISIBLE to the trainer instead of only showing "Waiting…" on the
+// agents' side. { ok, stage, reason, targets, bytes }.
+function trainReport(info) { try { nativeSend('train:health', info); } catch (_) {} }
 async function trainCaptureAndSend() {
   if (!trainSharing || trainBusy || !mainWindow || mainWindow.isDestroyed()) return;
   trainBusy = true;
   let lifted = false; // lift screenshot-protection only for the capture (see captureAndSend) so Win11 doesn't return black
   try {
     if (appliedWin.contentProtection) { try { mainWindow.setContentProtection(false); lifted = true; } catch (_) {} }
-    const img = await capturePageTimed(mainWindow, 5000);
+    let img;
+    try {
+      img = await capturePageTimed(mainWindow, 5000);
+    } catch (e) {
+      if (lifted) { try { mainWindow.setContentProtection(true); lifted = false; } catch (_) {} }
+      trainReport({ ok: false, stage: 'capture', reason: 'Screen capture failed on your machine (' + ((e && e.message) || 'timeout') + '). Your graphics driver may be blocking capture.' });
+      return;
+    }
     if (lifted) { try { mainWindow.setContentProtection(true); lifted = false; } catch (_) {} }
     const sz = img.getSize();
+    if (!sz || !sz.width || !sz.height) { trainReport({ ok: false, stage: 'capture', reason: 'Captured a blank/empty frame.' }); return; }
     const frame = (sz.width > 1366) ? img.resize({ width: 1366 }) : img;
     const jpeg = frame.toJPEG(45);
-    await apiCall('train_frame.php', 'POST', { frame: jpeg.toString('base64') });
-  } catch (_) { /* transient */ } finally {
+    if (!jpeg || !jpeg.length) { trainReport({ ok: false, stage: 'encode', reason: 'Could not encode the captured frame.' }); return; }
+    const res = await apiCall('train_frame.php', 'POST', { frame: jpeg.toString('base64') });
+    if (res && res.ok === true) {
+      trainReport({ ok: true, targets: (res.targets | 0), bytes: jpeg.length });
+    } else if (res && res.error) {
+      const map = { too_big: 'The server rejected the frame as too large.', bad_frame: 'The server rejected the frame (empty/corrupt upload).', forbidden: 'Not authorized to share — your account is not admin/HR, or your session expired.' };
+      trainReport({ ok: false, stage: 'upload', reason: map[res.error] || ('Server rejected the frame: ' + res.error) });
+    } else {
+      // apiCall returns {} on network error OR timeout (see its note).
+      trainReport({ ok: false, stage: 'upload', reason: 'Could not reach the server to upload your screen (network/timeout).' });
+    }
+  } catch (e) {
+    trainReport({ ok: false, stage: 'upload', reason: 'Upload failed: ' + ((e && e.message) || 'error') });
+  } finally {
     if (lifted && mainWindow && !mainWindow.isDestroyed()) { try { mainWindow.setContentProtection(true); } catch (_) {} }
     trainBusy = false;
   }

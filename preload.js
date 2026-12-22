@@ -120,6 +120,7 @@ contextBridge.exposeInMainWorld('portal', {
   trainStop: () => ipcRenderer.invoke('train:stop'),
   trainPoll: () => ipcRenderer.invoke('train:poll'),
   trainFrame: (adminId) => ipcRenderer.invoke('train:frameGet', adminId),
+  onTrainHealth: (cb) => ipcRenderer.on('train:health', (_e, info) => cb(info)),
   trainAudioPost: (adminId, b64) => ipcRenderer.invoke('train:audioPost', adminId, b64),
   trainAudioGet: (adminId, since) => ipcRenderer.invoke('train:audioGet', adminId, since),
 

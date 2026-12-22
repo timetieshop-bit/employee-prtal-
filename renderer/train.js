@@ -117,9 +117,44 @@
   (function admin() {
     const bar = $('tr-bar'), selAll = $('tr-selall'), shareBtn = $('tr-share');
     const live = $('tr-live'), liveN = $('tr-live-n'), micBtn = $('tr-mic'), stopBtn = $('tr-stop');
+    const health = $('tr-health');
     if (!shareBtn || !live) return;
 
     let sharing = false, adminId = 0, stopPull = null, micOn = true, setTargetsTimer = null;
+    let healthFails = 0; // consecutive failed capture/upload ticks (debounce the red error)
+
+    // Live health of MY share, reported by the main process every capture tick.
+    // This is what tells the trainer their screen isn't actually going out (capture
+    // blocked, upload rejected, nobody receiving) instead of it silently failing
+    // while the agents stare at a "waiting" screen.
+    function renderHealth(info) {
+      if (!health) return;
+      if (!sharing) { health.hidden = true; return; }
+      if (info && info.ok) {
+        healthFails = 0;
+        health.hidden = false;
+        const n = info.targets | 0;
+        if (n > 0) {
+          health.className = 'tr-health ok';
+          health.textContent = '✓ Your screen is reaching ' + n + ' agent' + (n === 1 ? '' : 's') + '.';
+        } else {
+          health.className = 'tr-health warn';
+          health.textContent = '⚠ Sharing is running, but none of the selected agents are connected right now.';
+        }
+      } else {
+        // Require 2 consecutive failures before alarming, so a single transient
+        // blip doesn't flash a scary error.
+        healthFails++;
+        if (healthFails >= 2) {
+          health.hidden = false;
+          health.className = 'tr-health err';
+          health.textContent = '⛔ Your screen is NOT being shared — the agents see a blank “waiting” screen.\n'
+            + ((info && info.reason) || 'Unknown capture error.') + '\n'
+            + 'Press Stop and Share again. If it keeps failing, restart the portal or update your graphics driver.';
+        }
+      }
+    }
+    if (window.portal.onTrainHealth) window.portal.onTrainHealth(renderHealth);
     const selected = new Set(); // survives the list's periodic re-render
 
     function selectedUids() { return Array.from(selected); }
@@ -163,6 +198,8 @@
       window.__portalCapture = window.__portalCapture || { sharing: false, watched: false };
       window.__portalCapture.sharing = true;
       if (bar) bar.hidden = true; live.hidden = false;
+      healthFails = 0;
+      if (health) { health.hidden = false; health.className = 'tr-health warn'; health.textContent = 'Starting share — capturing your screen…'; }
       updateCount(uids.length);
       // audio: talk to agents + hear them
       await audio.start((chunk) => { if (adminId) window.portal.trainAudioPost(adminId, chunk).catch(() => {}); });
@@ -176,6 +213,7 @@
       audio.stop();
       try { await window.portal.trainStop(); } catch (_) {}
       live.hidden = true; if (bar) bar.hidden = false;
+      if (health) health.hidden = true; healthFails = 0;
       adminId = 0; refreshBar();
     }
     function updateCount(n) { if (liveN) liveN.textContent = String(n); }
