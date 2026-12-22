@@ -307,24 +307,47 @@ function clearWinClipboard() {
 let appBlockTimer = null;
 
 // Small helper for authenticated API calls from the main process.
-async function apiCall(path, method = 'POST', payload = null) {
+async function apiCall(path, method = 'POST', payload = null, timeoutMs = 15000) {
   const headers = {};
   if (currentToken) headers['X-Auth-Token'] = currentToken;
   if (payload) headers['Content-Type'] = 'application/json';
+  // Hard timeout via AbortController. A bare fetch() has NO timeout, so a stalled
+  // connection (server accepts but never replies on a flaky link) leaves the await
+  // pending FOREVER. That is fatal for the self-gating capture loops: they set a
+  // busy flag before awaiting the frame POST and clear it in finally — a request
+  // that never settles wedges the busy flag true, so the loop stops capturing for
+  // the whole session and the viewer is stuck on "Waiting for the screen…". The
+  // abort guarantees every apiCall settles, so finally always runs.
+  const ctl = new AbortController();
+  const timer = setTimeout(() => { try { ctl.abort(); } catch (_) {} }, timeoutMs);
   try {
     const res = await fetch(`${API_BASE}/${path}`, {
       method,
       headers,
       body: payload ? JSON.stringify(payload) : undefined,
+      signal: ctl.signal,
     });
     return res.json().catch(() => ({}));
   } catch (_) {
-    // Network error (e.g. ERR_CONNECTION_RESET on a flaky agent link). Never let it
-    // bubble up as an unhandled rejection — that was tripping the crash handler and
-    // destabilizing the app on poor connections. Callers treat {} as "no data" and
-    // simply retry on the next poll.
+    // Network error / timeout (e.g. ERR_CONNECTION_RESET on a flaky agent link, or
+    // the abort above). Never let it bubble up as an unhandled rejection — that was
+    // tripping the crash handler and destabilizing the app on poor connections.
+    // Callers treat {} as "no data" and simply retry on the next poll.
     return {};
+  } finally {
+    clearTimeout(timer);
   }
+}
+
+// capturePage() with a hard timeout. Electron's capturePage usually settles, but
+// on some GPU/compositor states it can hang; in a self-gating capture loop that
+// wedges the busy flag forever (see apiCall's note). Racing it against a timer
+// guarantees the await settles so the loop's finally always clears the flag.
+function capturePageTimed(win, ms) {
+  return Promise.race([
+    win.webContents.capturePage(),
+    new Promise((_, reject) => setTimeout(() => reject(new Error('capturePage timeout')), ms)),
+  ]);
 }
 
 // Normalize a site list to bare lower-case domains (drop scheme/path/www).
@@ -1035,7 +1058,7 @@ async function captureAndSend() {
   let lifted = false;
   try {
     if (appliedWin.contentProtection) { try { mainWindow.setContentProtection(false); lifted = true; } catch (_) {} }
-    const img = await mainWindow.webContents.capturePage();
+    const img = await capturePageTimed(mainWindow, 5000);
     if (lifted) { try { mainWindow.setContentProtection(true); lifted = false; } catch (_) {} } // restore ASAP, before the slow JPEG/POST
     const sz = img.getSize();
     const frame = (sz.width > 1366) ? img.resize({ width: 1366 }) : img;
@@ -1578,7 +1601,7 @@ async function trainCaptureAndSend() {
   let lifted = false; // lift screenshot-protection only for the capture (see captureAndSend) so Win11 doesn't return black
   try {
     if (appliedWin.contentProtection) { try { mainWindow.setContentProtection(false); lifted = true; } catch (_) {} }
-    const img = await mainWindow.webContents.capturePage();
+    const img = await capturePageTimed(mainWindow, 5000);
     if (lifted) { try { mainWindow.setContentProtection(true); lifted = false; } catch (_) {} }
     const sz = img.getSize();
     const frame = (sz.width > 1366) ? img.resize({ width: 1366 }) : img;

@@ -199,6 +199,16 @@
     if (!ov || !img) return;
 
     let active = false, adminId = 0, framePull = null, stopPull = null, gotFrame = false, talking = false, pulling = false;
+    let waitStart = 0, lastStatus = null;
+    const WAIT_LIMIT_MS = 10000; // after this with no frame, show the REAL reason instead of spinning
+
+    function showEmpty(msg) {
+      if (!empty) return;
+      empty.style.display = 'flex';
+      const t = empty.querySelector('div:last-child') || empty;
+      if (msg && t) { t.style.whiteSpace = 'pre-line'; t.textContent = msg; }
+      img.style.display = 'none';
+    }
 
     async function pullFrame() {
       if (!active || pulling) return; pulling = true;
@@ -209,13 +219,38 @@
         // screen… (the hall-of-mirrors the admin was seeing). Show a notice.
         const cap = window.__portalCapture;
         if (cap && cap.watched) {
-          if (empty) { empty.style.display = 'flex'; const t = empty.querySelector('div:last-child') || empty; t.textContent = 'Live view paused while a supervisor is viewing your screen (prevents a mirror loop).'; }
-          img.style.display = 'none';
+          showEmpty('Live view paused while a supervisor is viewing your screen (prevents a mirror loop).');
           return;
         }
         const r = await window.portal.trainFrame(adminId);
-        if (r && r.status === 200 && r.dataUrl) { img.src = r.dataUrl; gotFrame = true; img.style.display = 'block'; if (empty) empty.style.display = 'none'; }
-      } catch (_) {} finally { pulling = false; }
+        lastStatus = r ? r.status : null;
+        if (r && r.status === 200 && r.dataUrl) {
+          img.src = r.dataUrl; gotFrame = true; img.style.display = 'block'; if (empty) empty.style.display = 'none';
+        } else if (r && (r.status === 401 || r.status === 403)) {
+          showEmpty('Not authorized to view the trainer’s screen.');
+        } else if (r && r.status === 404) {
+          showEmpty('The trainer isn’t connected — their portal is closed or signed out.');
+        } else if (!gotFrame) {
+          // 204 / 0 (no frame on the server yet). Wait briefly, then surface the
+          // real status so a stuck share is diagnosable instead of spinning forever.
+          const waited = Date.now() - waitStart;
+          if (waited < WAIT_LIMIT_MS) {
+            showEmpty('Waiting for the trainer’s screen…');
+          } else {
+            const code = (r && typeof r.status !== 'undefined') ? r.status : 'no response';
+            showEmpty('No screen received from the trainer after ' + Math.round(waited / 1000) + 's.\n' +
+              'Their portal may be closed or minimised, or screen capture failed on their machine.\n' +
+              'Ask them to stop and re-share.  (status: ' + code + ')');
+          }
+        }
+      } catch (e) {
+        if (!gotFrame) {
+          const waited = Date.now() - waitStart;
+          showEmpty(waited < WAIT_LIMIT_MS
+            ? 'Connecting to the trainer’s screen…'
+            : 'Could not reach the server for the trainer’s screen: ' + String((e && e.message) || e));
+        }
+      } finally { pulling = false; }
     }
     // PUSH-TO-TALK. The agent's mic is OFF by default: they HEAR the administrator
     // but transmit nothing. An always-open agent mic was the source of the echo /
@@ -234,7 +269,7 @@
 
     async function begin(id, trainer) {
       if (active) return;
-      active = true; adminId = id; gotFrame = false;
+      active = true; adminId = id; gotFrame = false; waitStart = Date.now(); lastStatus = null;
       if (who) who.textContent = trainer || 'Trainer';
       img.removeAttribute('src'); img.style.display = 'none'; if (empty) empty.style.display = 'flex';
       ov.hidden = false; if (restore) restore.hidden = true; if (box) box.style.display = '';
