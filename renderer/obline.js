@@ -106,26 +106,29 @@
 
   // ---------- incoming broadcast call ----------
   function onIncoming(session, request) {
-    const isBroadcast = request && (request.getHeader ? request.getHeader('X-Broadcast') : null);
-    if (!isBroadcast) { try { session.terminate(); } catch (_) {} return; } // not ours — ignore
+    // This UA is dedicated to the outbound switch — every call it receives IS a
+    // press-1 connect, so answer unconditionally. (Do NOT gate on the X-Broadcast
+    // header: some SIP stacks don't expose custom headers via getHeader, and
+    // rejecting here made the switch re-ring in a tight loop.)
     if (curSession) { try { session.terminate({ status_code: 486 }); } catch (_) {} return; } // already on one
     curSession = session;
+    const gh = (n) => { try { return (request && request.getHeader) ? request.getHeader(n) : null; } catch (_) { return null; } };
     curMeta = {
-      campaign: request.getHeader('X-Campaign') ? decodeURIComponent(request.getHeader('X-Campaign')) : '',
-      lead: request.getHeader('X-Lead') ? decodeURIComponent(request.getHeader('X-Lead')) : '',
-      caller: request.getHeader('X-Caller') || '',
+      campaign: gh('X-Campaign') ? decodeURIComponent(gh('X-Campaign')) : '',
+      lead: gh('X-Lead') ? decodeURIComponent(gh('X-Lead')) : '',
+      caller: gh('X-Caller') || '',
     };
     const attach = (pc) => { try { pc.addEventListener('track', (ev) => { if (ev.streams && ev.streams[0]) { const el = $('sip-remote-ob'); if (el) el.srcObject = ev.streams[0]; } }); } catch (_) {} };
     session.on('peerconnection', (e) => attach(e.peerconnection));
     session.on('accepted', () => { showCard(curMeta); startTimer(); });
     session.on('confirmed', () => { showCard(curMeta); startTimer(); });
     session.on('ended', () => endSession());
-    session.on('failed', () => endSession());
+    session.on('failed', (e) => { try { console.warn('[obline] call failed', e && e.cause); } catch (_) {} endSession(); });
     try {
       session.answer({ mediaConstraints: { audio: true, video: false }, pcConfig: { iceServers: [] } });
       if (session.connection) attach(session.connection);
       showCard(curMeta);
-    } catch (_) { endSession(); }
+    } catch (err) { try { console.error('[obline] answer failed', err); } catch (_) {} endSession(); }
   }
   function endSession() {
     hideCard();
