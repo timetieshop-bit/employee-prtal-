@@ -39,9 +39,15 @@ class SpkProcessor extends AudioWorkletProcessor {
     this.SUB = 512; this.taps = 48; this.half = this.taps / 2;
     this.tbl = _buildKernel(0.5, this.taps, this.SUB);
 
-    this.FLOOR = 2000;  // 250 ms @ 8k — generous cushion to absorb the pipeline's IPC burstiness
-    this.CEIL  = 6400;  // 800 ms — let the buffer grow if a machine's feed is burstier
-    this.prime = 2400;  // 300 ms target cushion (the depth that minimised glitches in testing)
+    // Buffer depth deepened for agents on a long, jittery international path to the
+    // media server (e.g. Pakistan ↔ EU, ~147 ms with intermittent jitter bursts).
+    // A 400–450 ms cushion rides out those bursts so the playout stops time-
+    // stretching to compensate (which is what was heard as distortion). Trade-off:
+    // ~150 ms more mouth-to-ear delay — worth it for smooth audio on that path. The
+    // real cure is still a media server closer to the agents.
+    this.FLOOR = 3200;  // 400 ms @ 8k — floor the buffer shrinks to (was 250 ms)
+    this.CEIL  = 7200;  // 900 ms — allow extra headroom for a bad jitter spell
+    this.prime = 3600;  // 450 ms target cushion (was 300 ms)
     this.playing = false;
     this.stable = 0;
 
