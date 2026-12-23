@@ -1257,11 +1257,30 @@ app.whenReady().then(async () => {
   workSession.webRequest.onBeforeSendHeaders((details, cb) => {
     const h = details.requestHeaders;
     h['User-Agent'] = CLEAN_UA;
-    // Do NOT override the sec-ch-ua client-hint headers. The engine emits native
-    // hints ("Chromium") that already match navigator.userAgentData in both the main
-    // frame and workers; forcing an "Microsoft Edge" brand here contradicted that and
-    // was part of the identity mismatch bot detectors flag. Letting the native hints
-    // flow keeps the UA string, the client-hint headers and userAgentData consistent.
+    // Do NOT override the sec-ch-ua client-hint headers in general. The engine emits
+    // native hints ("Chromium") that match navigator.userAgentData in both the main
+    // frame and workers; forcing a different brand globally contradicts that and is
+    // itself a bot tell (it was part of the identity mismatch detectors flag).
+    //
+    // EXCEPTION — Google only: Electron's native hints advertise just "Chromium"
+    // (never "Google Chrome"), and Google's search bot-gate challenges a UA that
+    // claims Chrome while the client hints lack the "Google Chrome" brand — that is
+    // the reCAPTCHA you hit when searching from the address bar. For google.* hosts
+    // we add the "Google Chrome" brand so the hints match a real Chrome. The matching
+    // navigator.userAgentData override (webview-preload.js) is ALSO scoped to google
+    // hosts, so header + JS stay consistent there, and every other site (Allstate/
+    // Akamai included) keeps the untouched native fingerprint.
+    try {
+      const host = new URL(details.url).hostname;
+      if (/(^|\.)google(\.[a-z]{2,3}){1,2}$/i.test(host)) {
+        const brands = `"Not/A)Brand";v="8", "Chromium";v="${CH_MAJOR}", "Google Chrome";v="${CH_MAJOR}"`;
+        for (const k of Object.keys(h)) {
+          const lk = k.toLowerCase();
+          if (lk === 'sec-ch-ua') h[k] = brands;
+          else if (lk === 'sec-ch-ua-full-version-list') h[k] = `"Not/A)Brand";v="8.0.0.0", "Chromium";v="${CHROME_VER}", "Google Chrome";v="${CHROME_VER}"`;
+        }
+      }
+    } catch (_) {}
     cb({ requestHeaders: h });
   });
 
