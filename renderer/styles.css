@@ -478,7 +478,23 @@ html, body {
 .sale-card.state-queued { border-left-color: #c08a00; }
 .sale-card.state-processing { border-left-color: var(--ok); }
 .sale-card.state-processed { border-left-color: var(--muted); opacity: .8; }
-.sale-top { display: flex; align-items: center; gap: 8px; margin-bottom: 5px; }
+.sale-top { display: flex; align-items: center; gap: 8px; margin-bottom: 5px; cursor: pointer; }
+.sale-meta { flex: 1 1 auto; min-width: 0; }
+/* Collapse/expand chevron, pinned to the right of the top bar. */
+.sale-collapse {
+  flex: 0 0 auto; margin-left: auto; border: none; background: transparent; cursor: pointer;
+  color: var(--muted); font-size: 13px; line-height: 1; padding: 2px 4px; border-radius: 6px;
+  transition: transform .15s ease, background .15s ease;
+}
+.sale-collapse:hover { background: var(--bg); color: var(--text); }
+.sale-card.collapsed .sale-collapse { transform: rotate(-90deg); }
+/* Collapsed: hide the body + all action rows, leaving only the one-line top bar. */
+.sale-card.collapsed .sale-body,
+.sale-card.collapsed .sale-actions,
+.sale-card.collapsed .assign-row { display: none; }
+/* Response time — highlighted, not muted, so it's easy to spot. */
+.sale-resp { color: #c0392b; font-weight: 700; }
+.sale-resp.late { color: #fff; background: #c0392b; padding: 0 5px; border-radius: 4px; }
 .sale-badge {
   font-size: 10px; font-weight: 800; letter-spacing: .04em; padding: 2px 7px; border-radius: 999px;
   background: var(--chip-blue); color: var(--accent-600);
@@ -487,7 +503,9 @@ html, body {
 .sale-badge.queued { background: #fff4d6; color: #8a5a00; }
 .sale-badge.processed { background: var(--bg); color: var(--muted); }
 .sale-meta { font-size: 11px; color: var(--muted); }
-.sale-body { font-size: 13.5px; color: var(--text); margin-bottom: 8px; word-break: break-word; }
+/* white-space: pre-wrap keeps the sender's line breaks and spacing instead of
+   collapsing the text into one paragraph. */
+.sale-body { font-size: 13.5px; color: var(--text); margin-bottom: 8px; word-break: break-word; white-space: pre-wrap; }
 
 .sale-actions { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
 /* Modern pill buttons */

@@ -491,14 +491,34 @@
   // ---- per-call notepad (floating panel docked beside the phone) ----
   const noteEl = $('inb-note'), noteBody = $('inb-note-body'), noteBtn = $('inb-note-btn');
   let notePosTimer = null, noteFetched = false, noteClip = '';
+  // Keep the VISIBLE formatting of pasted/typed text (color, size, bold, italic,
+  // underline, highlight, alignment) while stripping anything executable or unsafe.
+  // Only a whitelist of CSS properties is kept, and url()/expression()/js values are
+  // dropped — so pasted rich text inherits its look without an XSS surface.
+  const SAFE_CSS = ['color', 'background-color', 'background', 'font-size', 'font-weight', 'font-style', 'font-family', 'text-decoration', 'text-decoration-line', 'text-align'];
+  function safeStyle(style) {
+    let out = '';
+    String(style || '').split(';').forEach((decl) => {
+      const i = decl.indexOf(':'); if (i < 0) return;
+      const prop = decl.slice(0, i).trim().toLowerCase();
+      const val = decl.slice(i + 1).trim();
+      if (SAFE_CSS.indexOf(prop) === -1) return;
+      if (/url\s*\(|expression\s*\(|javascript:|@import/i.test(val)) return;
+      out += prop + ':' + val + ';';
+    });
+    return out;
+  }
   function noteSanitize(html) {
     const t = document.createElement('div'); t.innerHTML = String(html || '');
-    t.querySelectorAll('script,style,iframe,object,embed,link,meta,img').forEach((n) => n.remove());
+    t.querySelectorAll('script,style,iframe,object,embed,link,meta,img,svg,video,audio').forEach((n) => n.remove());
     t.querySelectorAll('*').forEach((el) => {
+      const kept = safeStyle(el.getAttribute('style')); // capture safe style BEFORE stripping attrs
       Array.prototype.slice.call(el.attributes).forEach((a) => {
         const n = a.name.toLowerCase();
+        // Keep legacy <font color/size/face> and align; drop handlers, style, class, id, src, js hrefs.
         if (n.indexOf('on') === 0 || n === 'style' || n === 'class' || n === 'id' || n === 'src' || (n === 'href' && /javascript:/i.test(a.value))) el.removeAttribute(a.name);
       });
+      if (kept) el.setAttribute('style', kept);
     });
     return t.innerHTML;
   }

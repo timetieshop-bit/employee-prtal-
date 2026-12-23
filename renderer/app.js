@@ -2006,9 +2006,18 @@ function renderSales(sales) {
   }
 }
 
+// Collapse state persists per sale for the session. Default: processed sales start
+// collapsed (reference only, save space); active ones stay open. A user's explicit
+// toggle wins and sticks across refreshes.
+const saleCollapseOverride = new Map(); // id -> true(collapsed)/false(open)
+function saleIsCollapsed(s) {
+  if (saleCollapseOverride.has(s.id)) return saleCollapseOverride.get(s.id);
+  return s.state === 'processed';
+}
+
 function saleCard(s) {
   const card = document.createElement('div');
-  card.className = 'sale-card state-' + s.state;
+  card.className = 'sale-card state-' + s.state + (saleIsCollapsed(s) ? ' collapsed' : '');
   card.dataset.saleId = s.id;
 
   const badge = {
@@ -2021,7 +2030,8 @@ function saleCard(s) {
   }
   if (s.state === 'processing' || s.state === 'processed') {
     meta += ` · ${s.state === 'processed' ? 'Processed' : 'Processing'} by ${escapeHtml(s.claimed_name || '—')}`;
-    if (s.response_secs != null) meta += ` · responded ${s.response_secs}s${s.late ? ' (late)' : ''}`;
+    // Response time highlighted (not muted) so it stands out at a glance.
+    if (s.response_secs != null) meta += ` · <span class="sale-resp${s.late ? ' late' : ''}">responded ${s.response_secs}s${s.late ? ' (late)' : ''}</span>`;
   }
 
   const waitCd = (until) => `<span class="sale-wait-cd" data-until="${escapeHtml(until || '')}"></span>`;
@@ -2068,10 +2078,23 @@ function saleCard(s) {
 
   card.innerHTML = `
     <div class="sale-top"><span class="sale-badge ${s.state}">${badge}</span>
-      <span class="sale-meta">${meta}</span></div>
+      <span class="sale-meta">${meta}</span>
+      <button class="sale-collapse" type="button" title="Collapse / expand" aria-label="Collapse or expand">▾</button></div>
     <div class="sale-body">${renderBody(s.body)}</div>
     ${controls}
     ${assignBlock}`;
+
+  // Collapse/expand: click the chevron OR the top bar (but not the action buttons).
+  const toggle = (e) => {
+    if (e && e.target && e.target.closest('.sale-btn, .assign-sel, .wait-seg, button:not(.sale-collapse)')) return;
+    const nowCollapsed = !card.classList.contains('collapsed');
+    card.classList.toggle('collapsed', nowCollapsed);
+    saleCollapseOverride.set(s.id, nowCollapsed);
+  };
+  const cbtn = card.querySelector('.sale-collapse');
+  if (cbtn) cbtn.addEventListener('click', (e) => { e.stopPropagation(); toggle(e); });
+  const top = card.querySelector('.sale-top');
+  if (top) top.addEventListener('click', toggle);
 
   card.querySelectorAll('.sale-btn').forEach((b) => {
     b.addEventListener('click', async () => {
