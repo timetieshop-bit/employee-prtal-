@@ -1976,17 +1976,36 @@ function updateWorkToggle() {
 // ---- Sales strip (cards) inside the conversation ----
 let salesCache = {};
 let lastSalesSig = '';
+let lastSalesArr = [];          // last sales list, for re-render on toggle
+let showProcessedSales = false; // processed sales are hidden until the user opts in
 function salesSignature(sales) {
   return sales.map((s) =>
     `${s.id}:${s.state}:${s.claimed_by}:${s.my_wait_count}:${s.can_claim}:${s.can_process}:${s.can_assign}:${s.target_id}:${s.wait_until || ''}:${s.my_wait_until || ''}`
-  ).join('|');
+  ).join('|') + '|P' + (showProcessedSales ? 1 : 0); // toggle changes the view → force rebuild
 }
 function renderSales(sales) {
+  lastSalesArr = sales;
   salesCache = {};
   for (const s of sales) salesCache[s.id] = s;
   const sig = salesSignature(sales);
   if (sig === lastSalesSig) return; // avoid rebuild churn (keeps dropdown selection)
   lastSalesSig = sig;
+
+  // Processed sales are clutter once done, so hide them by default and surface a
+  // "Show processed (N)" button in the conversation header to reveal them (as the
+  // collapsed cards) on demand.
+  const processed = sales.filter((s) => s.state === 'processed');
+  const activeSales = sales.filter((s) => s.state !== 'processed');
+  const list = showProcessedSales ? activeSales.concat(processed) : activeSales;
+
+  const pbtn = document.getElementById('sale-processed-toggle');
+  if (pbtn) {
+    if (processed.length) {
+      pbtn.hidden = false;
+      pbtn.classList.toggle('on', showProcessedSales);
+      pbtn.textContent = (showProcessedSales ? 'Hide' : 'Show') + ' processed (' + processed.length + ')';
+    } else { pbtn.hidden = true; }
+  }
 
   // Preserve an assign dropdown selection across rebuilds.
   const active = document.activeElement;
@@ -1998,7 +2017,7 @@ function renderSales(sales) {
 
   const wrap = document.getElementById('group-sales');
   wrap.innerHTML = '';
-  for (const s of sales) wrap.appendChild(saleCard(s));
+  for (const s of list) wrap.appendChild(saleCard(s));
 
   if (keepSaleId) {
     const sel = document.querySelector(`.sale-card[data-sale-id="${keepSaleId}"] .assign-sel`);
@@ -2029,7 +2048,9 @@ function saleCard(s) {
     meta += ` → ${escapeHtml(s.target)}`;
   }
   if (s.state === 'processing' || s.state === 'processed') {
-    meta += ` · ${s.state === 'processed' ? 'Processed' : 'Processing'} by ${escapeHtml(s.claimed_name || '—')}`;
+    // Highlight the Processed/Processing label instead of leaving it muted grey.
+    const lbl = s.state === 'processed' ? 'Processed' : 'Processing';
+    meta += ` · <span class="sale-state-lbl ${s.state}">${lbl}</span> by ${escapeHtml(s.claimed_name || '—')}`;
     // Response time highlighted (not muted) so it stands out at a glance.
     if (s.response_secs != null) meta += ` · <span class="sale-resp${s.late ? ' late' : ''}">responded ${s.response_secs}s${s.late ? ' (late)' : ''}</span>`;
   }
@@ -2204,6 +2225,15 @@ chatTextEl.addEventListener('keydown', (e) => {
   }
 });
 chatTextEl.addEventListener('input', autoGrowChat);
+
+// "Show/Hide processed" toggle in the conversation header: reveal or hide the
+// processed sale cards (which appear collapsed) without re-fetching.
+const saleProcBtn = document.getElementById('sale-processed-toggle');
+if (saleProcBtn) saleProcBtn.addEventListener('click', () => {
+  showProcessedSales = !showProcessedSales;
+  lastSalesSig = ''; // force a rebuild
+  renderSales(lastSalesArr);
+});
 
 // #sale button: insert the tag automatically so employees don't type it.
 document.getElementById('sale-compose-btn').addEventListener('click', () => {
