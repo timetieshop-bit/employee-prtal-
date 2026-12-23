@@ -323,6 +323,7 @@
 
     lastRoster = v.roster || [];
     paintRoster(lastRoster);
+    refreshXferListIfOpen(); // keep an open transfer list in sync with live availability
 
     // Follow the server's call state so a hang-up the phone missed still clears
     // it, and a connected call the phone missed still shows — with a short guard
@@ -463,13 +464,27 @@
   }
 
   // ---- transfer ----
-  $('inb-xfer').addEventListener('click', () => {
+  // Build the list of transferable (active, not-self) agents from the CURRENT
+  // roster. Pulled out so it can be re-rendered live while the list is open.
+  function renderXferList() {
     const list = $('inb-xfer-list');
-    if (!list.hidden) { list.hidden = true; return; }
+    if (!list) return;
     const targets = lastRoster.filter((r) => !r.self && r.status === 'active');
     list.innerHTML = targets.length
       ? targets.map((r) => '<button class="inb-xfer-t" data-uid="' + r.user_id + '">' + esc(r.name) + '</button>').join('')
       : '<div class="inb-muted" style="padding:6px 8px">No available agents.</div>';
+  }
+  // Expose a live refresh: the roster poll calls this when the list is open so an
+  // agent pausing/going offline (or a new one going active) updates it instantly,
+  // without the user having to close and reopen the transfer panel.
+  function refreshXferListIfOpen() {
+    const list = $('inb-xfer-list');
+    if (list && !list.hidden) renderXferList();
+  }
+  $('inb-xfer').addEventListener('click', () => {
+    const list = $('inb-xfer-list');
+    if (!list.hidden) { list.hidden = true; return; }
+    renderXferList();
     list.hidden = false;
   });
   $('inb-xfer-list').addEventListener('click', async (e) => {
