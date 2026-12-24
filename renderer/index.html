@@ -348,8 +348,17 @@
           <form id="chat-form" class="chat-input">
             <button type="button" id="sale-compose-btn" class="sale-compose-btn" title="Start a sale" hidden>#sale</button>
             <textarea id="chat-text" placeholder="Type message here" autocomplete="off" maxlength="2000" rows="1"></textarea>
+            <button type="button" id="chat-mic" class="chat-mic" title="Record voice note" aria-label="Record voice note">🎤</button>
             <button type="submit" class="chat-send" title="Send" aria-label="Send">➤</button>
           </form>
+          <!-- WhatsApp-style recording bar: overlays the composer while recording -->
+          <div id="chat-recbar" class="chat-recbar" hidden>
+            <button type="button" id="rec-cancel" class="rec-cancel" title="Cancel" aria-label="Cancel">🗑</button>
+            <span class="rec-dot"></span>
+            <span id="rec-time" class="rec-time">0:00</span>
+            <span class="rec-hint">Recording…</span>
+            <button type="button" id="rec-send" class="rec-send" title="Send voice note" aria-label="Send voice note">➤</button>
+          </div>
         </div>
       </div>
     </aside>

@@ -2206,8 +2206,20 @@ async function loadConversation(scroll) {
 
     const row = document.createElement('div');
     row.className = 'msg ' + (m.mine ? 'mine' : 'theirs') + (grouped ? ' grouped' : '');
-    row.innerHTML =
-      `<div class="bubble">${renderBody(m.body)}<span class="msg-time">${escapeHtml(fmtTime(m.created_at))}</span></div>`;
+    const timeHtml = `<span class="msg-time">${escapeHtml(fmtTime(m.created_at))}</span>`;
+    if (m.kind === 'voice') {
+      const dur = (m.voice && m.voice.dur) ? m.voice.dur : 0;
+      row.innerHTML =
+        `<div class="bubble voice" data-vid="${m.id}">` +
+          `<button class="vn-play" aria-label="Play voice note">▶</button>` +
+          `<div class="vn-wave"><div class="vn-prog"></div></div>` +
+          `<span class="vn-dur">${escapeHtml(fmtDur(dur))}</span>` +
+          `<audio class="vn-audio" preload="none"></audio>` +
+          timeHtml +
+        `</div>`;
+    } else {
+      row.innerHTML = `<div class="bubble">${renderBody(m.body)}${timeHtml}</div>`;
+    }
     box.appendChild(row);
   }
 
@@ -2265,6 +2277,164 @@ document.getElementById('chat-form').addEventListener('submit', async (e) => {
     showMsgToast('Not sent', 'Your message could not be sent. Please try again.');
   }
 });
+
+// ---- Voice notes (WhatsApp-style) ----------------------------------------
+function fmtDur(secs) {
+  secs = Math.max(0, Math.round(secs || 0));
+  const m = Math.floor(secs / 60), s = secs % 60;
+  return m + ':' + String(s).padStart(2, '0');
+}
+
+// Show mic when the text box is empty, send (➤) when there's something to send.
+const micBtn = document.getElementById('chat-mic');
+function updateComposerMode() {
+  const hasText = chatTextEl.value.trim().length > 0;
+  const send = document.querySelector('.chat-send');
+  if (micBtn) micBtn.hidden = hasText;
+  if (send) send.hidden = !hasText;
+}
+chatTextEl.addEventListener('input', updateComposerMode);
+updateComposerMode();
+
+// --- Recording ---
+let mediaRec = null, recChunks = [], recStream = null, recTimer = null, recStart = 0, recMime = '', recSendOnStop = false;
+const REC_MAX_SECS = 600;
+
+function pickRecMime() {
+  const cands = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4'];
+  if (window.MediaRecorder && MediaRecorder.isTypeSupported) {
+    for (const t of cands) { try { if (MediaRecorder.isTypeSupported(t)) return t; } catch (_) {} }
+  }
+  return '';
+}
+function showRecBar(on) {
+  const bar = document.getElementById('chat-recbar');
+  const form = document.getElementById('chat-form');
+  if (bar) bar.hidden = !on;
+  if (form) form.hidden = on;
+}
+function updateRecTime() {
+  const el = document.getElementById('rec-time');
+  const elapsed = (Date.now() - recStart) / 1000;
+  if (el) el.textContent = fmtDur(elapsed);
+  if (elapsed >= REC_MAX_SECS) stopRec(true); // auto-send at the cap
+}
+async function startRec() {
+  if (!chatActive || mediaRec) return;
+  try {
+    recStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch (e) {
+    showMsgToast('Microphone blocked', 'Allow microphone access to record a voice note.');
+    return;
+  }
+  recMime = pickRecMime();
+  recChunks = [];
+  recSendOnStop = false;
+  try { mediaRec = new MediaRecorder(recStream, recMime ? { mimeType: recMime } : undefined); }
+  catch (e) { try { mediaRec = new MediaRecorder(recStream); } catch (_) { mediaRec = null; } }
+  if (!mediaRec) { cleanupRecStream(); showMsgToast('Can’t record', 'Voice recording is not available here.'); return; }
+  mediaRec.ondataavailable = (ev) => { if (ev.data && ev.data.size) recChunks.push(ev.data); };
+  mediaRec.onstop = onRecStop;
+  mediaRec.start();
+  recStart = Date.now();
+  showRecBar(true);
+  recTimer = setInterval(updateRecTime, 250);
+}
+function stopRec(send) {
+  recSendOnStop = !!send;
+  if (recTimer) { clearInterval(recTimer); recTimer = null; }
+  if (mediaRec && mediaRec.state !== 'inactive') { try { mediaRec.stop(); } catch (_) {} }
+  else { showRecBar(false); cleanupRecStream(); }
+}
+function cleanupRecStream() {
+  if (recStream) { try { recStream.getTracks().forEach((t) => t.stop()); } catch (_) {} recStream = null; }
+}
+async function onRecStop() {
+  if (recTimer) { clearInterval(recTimer); recTimer = null; }
+  showRecBar(false);
+  const dur = Math.round((Date.now() - recStart) / 1000);
+  const chunks = recChunks; recChunks = [];
+  const type = (mediaRec && mediaRec.mimeType) || recMime || 'audio/webm';
+  mediaRec = null;
+  cleanupRecStream();
+  if (!recSendOnStop) return;            // cancelled
+  if (!chunks.length || dur < 1) { showMsgToast('Too short', 'Hold to record a little longer.'); return; }
+  if (!chatActive) return;
+  const blob = new Blob(chunks, { type });
+  let b64 = '';
+  try { b64 = await blobToB64(blob); } catch (_) { showMsgToast('Not sent', 'Could not read the recording.'); return; }
+  const res = await window.portal.chatVoiceSend(chatActive.id, b64, blob.type || type, dur);
+  if (res && res.ok) loadConversation(true);
+  else if (res && res.error === 'too_large') showMsgToast('Too long', 'That voice note is too large to send.');
+  else showMsgToast('Not sent', 'Your voice note could not be sent. Please try again.');
+}
+function blobToB64(blob) {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => { const s = String(r.result || ''); const i = s.indexOf(','); resolve(i >= 0 ? s.slice(i + 1) : s); };
+    r.onerror = reject;
+    r.readAsDataURL(blob);
+  });
+}
+if (micBtn) micBtn.addEventListener('click', () => { if (mediaRec) stopRec(true); else startRec(); });
+const recSendBtn = document.getElementById('rec-send');
+const recCancelBtn = document.getElementById('rec-cancel');
+if (recSendBtn) recSendBtn.addEventListener('click', () => stopRec(true));
+if (recCancelBtn) recCancelBtn.addEventListener('click', () => stopRec(false));
+
+// --- Playback (lazy: fetch bytes on first play, cache a blob URL per note) ---
+function stopAllVoiceExcept(keep) {
+  document.querySelectorAll('.vn-audio').forEach((a) => {
+    if (a !== keep && !a.paused) { try { a.pause(); } catch (_) {} }
+  });
+}
+const chatMsgBox = document.getElementById('chat-messages');
+if (chatMsgBox) chatMsgBox.addEventListener('click', async (e) => {
+  const btn = e.target.closest('.vn-play');
+  if (!btn) return;
+  const bubble = btn.closest('.bubble.voice');
+  if (!bubble) return;
+  const audio = bubble.querySelector('.vn-audio');
+  const id = bubble.dataset.vid;
+  if (!audio || !id) return;
+
+  if (!audio.dataset.loaded) {
+    if (audio.dataset.loading) return;
+    audio.dataset.loading = '1';
+    btn.textContent = '…';
+    const res = await window.portal.chatVoiceGet(id);
+    audio.removeAttribute('data-loading');
+    if (!res || !res.ok || !res.b64) { btn.textContent = '▶'; showMsgToast('Can’t play', 'This voice note could not be loaded.'); return; }
+    try {
+      const bin = atob(res.b64);
+      const arr = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+      const url = URL.createObjectURL(new Blob([arr], { type: res.mime || 'audio/webm' }));
+      audio.src = url;
+      audio.dataset.loaded = '1';
+      wireVoiceAudio(audio, bubble, btn, res.dur || 0);
+    } catch (_) { btn.textContent = '▶'; showMsgToast('Can’t play', 'This voice note could not be decoded.'); return; }
+  }
+  if (audio.paused) { stopAllVoiceExcept(audio); try { await audio.play(); } catch (_) {} }
+  else audio.pause();
+});
+function wireVoiceAudio(audio, bubble, btn, metaDur) {
+  const prog = bubble.querySelector('.vn-prog');
+  const durEl = bubble.querySelector('.vn-dur');
+  const total = () => (isFinite(audio.duration) && audio.duration > 0) ? audio.duration : metaDur;
+  audio.addEventListener('play', () => { btn.textContent = '⏸'; });
+  audio.addEventListener('pause', () => { btn.textContent = '▶'; });
+  audio.addEventListener('timeupdate', () => {
+    const t = total();
+    if (prog && t) prog.style.width = Math.min(100, (audio.currentTime / t) * 100) + '%';
+    if (durEl) durEl.textContent = fmtDur(Math.max(0, (t || 0) - audio.currentTime));
+  });
+  audio.addEventListener('ended', () => {
+    btn.textContent = '▶';
+    if (prog) prog.style.width = '0%';
+    if (durEl) durEl.textContent = fmtDur(metaDur);
+  });
+}
 
 function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, (c) =>

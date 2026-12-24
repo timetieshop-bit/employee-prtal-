@@ -2037,6 +2037,16 @@ ipcMain.handle('chat:send', async (_e, { to, body }) => {
   try { return await apiCall('chat_send.php', 'POST', { to, body }); }
   catch (e) { return { ok: false, error: 'network' }; }
 });
+// Voice notes. The audio payload is larger than a text message, so give it a
+// longer timeout than the apiCall default.
+ipcMain.handle('chat:voiceSend', async (_e, { to, b64, mime, dur }) => {
+  try { return await apiCall('chat_voice.php', 'POST', { to, b64, mime, dur }, 30000); }
+  catch (e) { return { ok: false, error: 'network' }; }
+});
+ipcMain.handle('chat:voiceGet', async (_e, { id }) => {
+  try { return await apiCall(`chat_voice_get.php?id=${encodeURIComponent(id)}`, 'GET', null, 30000); }
+  catch (e) { return { ok: false, error: 'network' }; }
+});
 
 // --- Group chat + sale dispatch IPC ---------------------------------------
 ipcMain.handle('sale:action', async (_e, { saleId, action, secs, processorId }) => {

@@ -444,6 +444,45 @@ html, body {
 }
 .chat-send:hover { background: var(--accent-600); }
 
+/* Mic button — same footprint as send, sits in its place when the box is empty. */
+.chat-mic {
+  flex: 0 0 auto; width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center;
+  background: var(--bg); color: var(--text); border: 1px solid var(--border); cursor: pointer; font-size: 16px; padding: 0;
+}
+.chat-mic:hover { background: var(--surface); border-color: var(--accent); }
+
+/* Recording bar — overlays the composer while recording. */
+.chat-recbar { display: flex; align-items: center; gap: 10px; padding: 12px; border-top: 1px solid var(--border); }
+.chat-recbar[hidden] { display: none; }
+.rec-cancel, .rec-send {
+  flex: 0 0 auto; width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center;
+  border: none; cursor: pointer; font-size: 15px; padding: 0;
+}
+.rec-cancel { background: var(--bg); color: var(--danger, #d93025); border: 1px solid var(--border); }
+.rec-cancel:hover { background: var(--surface); }
+.rec-send { background: var(--accent); color: #fff; margin-left: auto; }
+.rec-send:hover { background: var(--accent-600); }
+.rec-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--danger, #d93025); animation: recPulse 1s ease-in-out infinite; }
+.rec-time { font-size: 13.5px; font-variant-numeric: tabular-nums; color: var(--text); font-weight: 600; }
+.rec-hint { font-size: 12px; color: var(--muted); }
+@keyframes recPulse { 0%,100% { opacity: 1; } 50% { opacity: .25; } }
+
+/* Voice-note bubble. */
+.bubble.voice { display: flex; align-items: center; gap: 10px; min-width: 190px; }
+.vn-play {
+  flex: 0 0 auto; width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center;
+  border: none; cursor: pointer; font-size: 13px; padding: 0;
+  background: rgba(0,0,0,.08); color: inherit;
+}
+.msg.mine .vn-play { background: rgba(255,255,255,.25); color: #fff; }
+.vn-wave { flex: 1 1 auto; height: 4px; border-radius: 2px; background: rgba(0,0,0,.15); overflow: hidden; }
+.msg.mine .vn-wave { background: rgba(255,255,255,.35); }
+.vn-prog { width: 0%; height: 100%; background: var(--accent); border-radius: 2px; transition: width .1s linear; }
+.msg.mine .vn-prog { background: #fff; }
+.vn-dur { flex: 0 0 auto; font-size: 11px; font-variant-numeric: tabular-nums; opacity: .85; }
+.bubble.voice .vn-audio { display: none; }
+.bubble.voice .msg-time { float: none; margin: 0 0 0 2px; align-self: flex-end; }
+
 .chat-empty { margin: auto; text-align: center; color: var(--muted); padding: 30px 20px; }
 .chat-empty-icon { font-size: 34px; margin-bottom: 10px; opacity: .7; }
 .chat-empty p { margin: 0; font-size: 13px; }
