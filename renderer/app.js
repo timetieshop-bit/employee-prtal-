@@ -2377,13 +2377,18 @@ function showQuickBubbles() {
     list.map((t) => `<button type="button" class="qr-bubble">${escapeHtml(t)}</button>`).join('');
   quickRepliesBox.hidden = false;
 }
+// Once a suggestion is sent, the panel stays dismissed until the box is clicked again.
+let qrDismissed = false;
 function refreshQuickBubbles() {
+  if (qrDismissed) { hideQuickBubbles(); return; }
   if (qrEditor && !qrEditor.hidden) { hideQuickBubbles(); return; }
   const focused = document.activeElement === chatTextEl;
   const empty = chatTextEl.value.trim() === '';
   if (focused && empty) showQuickBubbles(); else hideQuickBubbles();
 }
-chatTextEl.addEventListener('focus', refreshQuickBubbles);
+chatTextEl.addEventListener('focus', () => { qrDismissed = false; refreshQuickBubbles(); });
+// A click in the box re-opens suggestions even when it was already focused.
+chatTextEl.addEventListener('click', () => { qrDismissed = false; refreshQuickBubbles(); });
 chatTextEl.addEventListener('input', refreshQuickBubbles);
 chatTextEl.addEventListener('blur', () => setTimeout(hideQuickBubbles, 120));
 if (quickRepliesBox) {
@@ -2392,8 +2397,8 @@ if (quickRepliesBox) {
   quickRepliesBox.addEventListener('click', (e) => {
     const b = e.target.closest('.qr-bubble'); if (!b) return;
     const text = b.textContent;
-    b.remove();                                           // hide the one just sent
-    if (!quickRepliesBox.querySelector('.qr-bubble')) hideQuickBubbles();
+    qrDismissed = true;       // close the whole panel immediately…
+    hideQuickBubbles();       // …it reopens only on the next click in the box
     deliverChatText(text);
   });
 }

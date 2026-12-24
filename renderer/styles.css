@@ -483,14 +483,23 @@ html, body {
 /* Quick replies — saved canned messages. */
 .qr-manage { font-size: 15px; }
 /* Suggestion chips — deliberately NOT shaped like sent message bubbles: pill
-   outline, accent tint, ⚡ marker and a small label, so they read as prompts. */
-.quick-replies { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; padding: 9px 12px 4px; }
+   outline, accent tint, ⚡ marker and a small label, so they read as prompts.
+   The strip is a frosted-glass panel over the chat. */
+.quick-replies {
+  display: flex; flex-direction: column; align-items: flex-end; gap: 6px; padding: 10px 12px;
+  background: rgba(255,255,255,.5);
+  -webkit-backdrop-filter: blur(16px) saturate(1.5);
+  backdrop-filter: blur(16px) saturate(1.5);
+  border-top: 1px solid rgba(255,255,255,.65);
+  box-shadow: 0 -5px 20px rgba(15,23,42,.08);
+}
 .quick-replies[hidden] { display: none; }
 .qr-label { font-size: 10.5px; color: var(--muted); font-weight: 600; letter-spacing: .02em; margin-bottom: 1px; }
 .qr-bubble {
   display: inline-flex; align-items: center; gap: 7px; max-width: 88%; text-align: left;
-  background: rgba(26,115,232,.08); color: var(--accent-600);
-  border: 1px solid rgba(26,115,232,.45); border-radius: 999px;
+  background: rgba(26,115,232,.12); color: var(--accent-600);
+  border: 1px solid rgba(26,115,232,.4); border-radius: 999px;
+  -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
   padding: 7px 14px; font-size: 12.5px; font-weight: 600; font-family: inherit; line-height: 1.3;
   cursor: pointer; white-space: normal; word-break: break-word;
 }
