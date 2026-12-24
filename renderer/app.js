@@ -2216,7 +2216,8 @@ async function loadConversation(scroll) {
       row.innerHTML =
         `<div class="bubble voice" data-vid="${m.id}">` +
           `<button class="vn-play" aria-label="Play voice note">▶</button>` +
-          `<div class="vn-wave"><div class="vn-prog"></div></div>` +
+          `<div class="vn-seek"><div class="vn-track"><div class="vn-prog"></div></div><div class="vn-thumb"></div></div>` +
+          `<button class="vn-speed" aria-label="Playback speed" hidden>1×</button>` +
           `<span class="vn-dur">${escapeHtml(fmtDur(dur))}</span>` +
           `<audio class="vn-audio" preload="none"></audio>` +
           metaHtml +
@@ -2485,6 +2486,23 @@ if (recPauseBtn) recPauseBtn.addEventListener('click', () => stopRec('preview'))
 if (recPlayBtn) recPlayBtn.addEventListener('click', togglePreviewPlay);
 if (recSendBtn) recSendBtn.addEventListener('click', sendRecording);
 if (recCancelBtn) recCancelBtn.addEventListener('click', trashRecording);
+// Seek within the review clip by clicking/dragging its progress bar.
+const recProgEl = document.getElementById('rec-prog');
+if (recProgEl) recProgEl.addEventListener('pointerdown', (e) => {
+  if (!prevAudio) return;
+  const apply = (clientX) => {
+    const r = recProgEl.getBoundingClientRect();
+    let ratio = (clientX - r.left) / r.width;
+    ratio = Math.max(0, Math.min(1, ratio));
+    const total = (isFinite(prevAudio.duration) && prevAudio.duration > 0) ? prevAudio.duration : prevDur;
+    if (total) prevAudio.currentTime = ratio * total;
+  };
+  apply(e.clientX);
+  const move = (ev) => apply(ev.clientX);
+  const up = () => { document.removeEventListener('pointermove', move); document.removeEventListener('pointerup', up); };
+  document.addEventListener('pointermove', move);
+  document.addEventListener('pointerup', up);
+});
 
 // --- Playback (lazy: fetch bytes on first play, cache a blob URL per note) ---
 function stopAllVoiceExcept(keep) {
@@ -2493,51 +2511,107 @@ function stopAllVoiceExcept(keep) {
   });
   if (prevAudio && prevAudio !== keep && !prevAudio.paused) { try { prevAudio.pause(); } catch (_) {} }
 }
-const chatMsgBox = document.getElementById('chat-messages');
-if (chatMsgBox) chatMsgBox.addEventListener('click', async (e) => {
-  const btn = e.target.closest('.vn-play');
-  if (!btn) return;
-  const bubble = btn.closest('.bubble.voice');
-  if (!bubble) return;
+const VOICE_RATES = [1, 1.5, 2];
+// Total length: webm/opus blobs from MediaRecorder often report duration=Infinity
+// until fully seeked, so fall back to the server-stored seconds (on audio.dataset.dur).
+function voiceTotal(audio) {
+  const d = audio.duration;
+  if (isFinite(d) && d > 0) return d;
+  return parseFloat(audio.dataset.dur || '0') || 0;
+}
+function updateVoiceUi(audio, bubble) {
+  const t = voiceTotal(audio);
+  const prog = bubble.querySelector('.vn-prog');
+  const thumb = bubble.querySelector('.vn-thumb');
+  const durEl = bubble.querySelector('.vn-dur');
+  const ratio = t ? Math.min(1, audio.currentTime / t) : 0;
+  if (prog) prog.style.width = (ratio * 100) + '%';
+  if (thumb) thumb.style.left = (ratio * 100) + '%';
+  // Count down the remaining time while playing; show full length when idle at start.
+  if (durEl) durEl.textContent = fmtDur((audio.currentTime > 0) ? Math.max(0, (t || 0) - audio.currentTime) : t);
+}
+function wireVoiceAudio(audio, bubble, metaDur) {
+  audio.dataset.dur = String(metaDur || 0);
+  audio.playbackRate = parseFloat(audio.dataset.rate || '1');
+  const playBtn = bubble.querySelector('.vn-play');
+  audio.addEventListener('play', () => { if (playBtn) playBtn.textContent = '⏸'; });
+  audio.addEventListener('pause', () => { if (playBtn) playBtn.textContent = '▶'; });
+  audio.addEventListener('timeupdate', () => updateVoiceUi(audio, bubble));
+  audio.addEventListener('ended', () => {
+    if (playBtn) playBtn.textContent = '▶';
+    audio.currentTime = 0;
+    updateVoiceUi(audio, bubble);
+  });
+}
+// Fetch the audio once and wire it up; returns the <audio> or null.
+async function ensureVoiceLoaded(bubble) {
   const audio = bubble.querySelector('.vn-audio');
   const id = bubble.dataset.vid;
-  if (!audio || !id) return;
-
-  if (!audio.dataset.loaded) {
-    if (audio.dataset.loading) return;
-    audio.dataset.loading = '1';
-    btn.textContent = '…';
-    const res = await window.portal.chatVoiceGet(id);
-    audio.removeAttribute('data-loading');
-    if (!res || !res.ok || !res.b64) { btn.textContent = '▶'; showMsgToast('Can’t play', 'This voice note could not be loaded.'); return; }
-    try {
-      const bin = atob(res.b64);
-      const arr = new Uint8Array(bin.length);
-      for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
-      const url = URL.createObjectURL(new Blob([arr], { type: res.mime || 'audio/webm' }));
-      audio.src = url;
-      audio.dataset.loaded = '1';
-      wireVoiceAudio(audio, bubble, btn, res.dur || 0);
-    } catch (_) { btn.textContent = '▶'; showMsgToast('Can’t play', 'This voice note could not be decoded.'); return; }
-  }
-  if (audio.paused) { stopAllVoiceExcept(audio); try { await audio.play(); } catch (_) {} }
-  else audio.pause();
-});
-function wireVoiceAudio(audio, bubble, btn, metaDur) {
-  const prog = bubble.querySelector('.vn-prog');
-  const durEl = bubble.querySelector('.vn-dur');
-  const total = () => (isFinite(audio.duration) && audio.duration > 0) ? audio.duration : metaDur;
-  audio.addEventListener('play', () => { btn.textContent = '⏸'; });
-  audio.addEventListener('pause', () => { btn.textContent = '▶'; });
-  audio.addEventListener('timeupdate', () => {
-    const t = total();
-    if (prog && t) prog.style.width = Math.min(100, (audio.currentTime / t) * 100) + '%';
-    if (durEl) durEl.textContent = fmtDur(Math.max(0, (t || 0) - audio.currentTime));
+  if (!audio || !id) return null;
+  if (audio.dataset.loaded) return audio;
+  if (audio.dataset.loading) return null;
+  audio.dataset.loading = '1';
+  const playBtn = bubble.querySelector('.vn-play');
+  if (playBtn) playBtn.textContent = '…';
+  const res = await window.portal.chatVoiceGet(id);
+  audio.removeAttribute('data-loading');
+  if (!res || !res.ok || !res.b64) { if (playBtn) playBtn.textContent = '▶'; showMsgToast('Can’t play', 'This voice note could not be loaded.'); return null; }
+  try {
+    const bin = atob(res.b64);
+    const arr = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+    audio.src = URL.createObjectURL(new Blob([arr], { type: res.mime || 'audio/webm' }));
+    audio.dataset.loaded = '1';
+    wireVoiceAudio(audio, bubble, res.dur || 0);
+    const sp = bubble.querySelector('.vn-speed'); if (sp) sp.hidden = false; // reveal speed pill
+    return audio;
+  } catch (_) { if (playBtn) playBtn.textContent = '▶'; showMsgToast('Can’t play', 'This voice note could not be decoded.'); return null; }
+}
+function cycleVoiceSpeed(bubble) {
+  const audio = bubble.querySelector('.vn-audio');
+  const btn = bubble.querySelector('.vn-speed');
+  if (!audio) return;
+  const cur = parseFloat(audio.dataset.rate || '1');
+  const next = VOICE_RATES[(VOICE_RATES.indexOf(cur) + 1 + VOICE_RATES.length) % VOICE_RATES.length];
+  audio.dataset.rate = String(next);
+  audio.playbackRate = next;
+  if (btn) btn.textContent = (next % 1 === 0 ? String(next) : String(next)) + '×';
+}
+const chatMsgBox = document.getElementById('chat-messages');
+if (chatMsgBox) {
+  // Play / pause and speed toggle.
+  chatMsgBox.addEventListener('click', async (e) => {
+    const bubble = e.target.closest('.bubble.voice');
+    if (!bubble) return;
+    if (e.target.closest('.vn-speed')) { cycleVoiceSpeed(bubble); return; }
+    if (e.target.closest('.vn-play')) {
+      const audio = await ensureVoiceLoaded(bubble);
+      if (!audio) return;
+      if (audio.paused) { stopAllVoiceExcept(audio); try { await audio.play(); } catch (_) {} }
+      else audio.pause();
+    }
   });
-  audio.addEventListener('ended', () => {
-    btn.textContent = '▶';
-    if (prog) prog.style.width = '0%';
-    if (durEl) durEl.textContent = fmtDur(metaDur);
+  // Seek by click or drag anywhere on the slider.
+  chatMsgBox.addEventListener('pointerdown', async (e) => {
+    const seek = e.target.closest('.vn-seek');
+    if (!seek) return;
+    const bubble = seek.closest('.bubble.voice');
+    if (!bubble) return;
+    e.preventDefault();
+    const audio = await ensureVoiceLoaded(bubble);
+    if (!audio) return;
+    const apply = (clientX) => {
+      const r = seek.getBoundingClientRect();
+      let ratio = (clientX - r.left) / r.width;
+      ratio = Math.max(0, Math.min(1, ratio));
+      const t = voiceTotal(audio);
+      if (t) { audio.currentTime = ratio * t; updateVoiceUi(audio, bubble); }
+    };
+    apply(e.clientX);
+    const move = (ev) => apply(ev.clientX);
+    const up = () => { document.removeEventListener('pointermove', move); document.removeEventListener('pointerup', up); };
+    document.addEventListener('pointermove', move);
+    document.addEventListener('pointerup', up);
   });
 }
 
