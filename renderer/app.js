@@ -1891,7 +1891,8 @@ function openConversation(c) {
   if (chatMsgTimer) { clearInterval(chatMsgTimer); chatMsgTimer = null; }
   if (countdownTimer) { clearInterval(countdownTimer); countdownTimer = null; }
   lastMsgId = 0; lastSenderMine = null; lastMsgDate = ''; lastSalesSig = ''; lastReadUpTo = 0;
-  trashRecording(); // drop any half-recorded/previewed note when switching threads
+  trashRecording();  // drop any half-recorded/previewed note when switching threads
+  hideQuickBubbles(); closeQrEditor(); // reset quick-reply UI for the new thread
 
   const name = c.full_name || c.username;
   const av = document.getElementById('chat-convo-avatar');
@@ -2282,14 +2283,10 @@ document.getElementById('sale-compose-btn').addEventListener('click', () => {
   autoGrowChat();
 });
 
-document.getElementById('chat-form').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const input = document.getElementById('chat-text');
-  const text = input.value.trim();
+// Deliver a text message and surface the same feedback for both the composer and
+// the quick-reply bubbles.
+async function deliverChatText(text) {
   if (!text || !chatActive) return;
-  input.value = '';
-  autoGrowChat();
-  updateComposerMode(); // box is empty again → bring the mic back
   const res = await window.portal.chatSend(chatActive.id, text);
   if (res && res.ok) {
     loadConversation(true); // shows the new message, or the new sale card if #sale
@@ -2300,6 +2297,16 @@ document.getElementById('chat-form').addEventListener('submit', async (e) => {
   } else if (res && !res.ok) {
     showMsgToast('Not sent', 'Your message could not be sent. Please try again.');
   }
+}
+document.getElementById('chat-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const input = document.getElementById('chat-text');
+  const text = input.value.trim();
+  if (!text || !chatActive) return;
+  input.value = '';
+  autoGrowChat();
+  updateComposerMode(); // box is empty again → bring the mic back
+  await deliverChatText(text);
 });
 
 // ---- Voice notes (WhatsApp-style) ----------------------------------------
@@ -2319,6 +2326,77 @@ function updateComposerMode() {
 }
 chatTextEl.addEventListener('input', updateComposerMode);
 updateComposerMode();
+
+// ---- Quick replies (saved canned messages) -------------------------------
+const QR_MAX = 5;
+function qrKey() { return 'quickReplies:' + (loggedInUser || '_'); }
+function loadQuickReplies() {
+  try {
+    const a = JSON.parse(localStorage.getItem(qrKey()) || '[]');
+    return Array.isArray(a) ? a.filter((s) => typeof s === 'string' && s.trim()).slice(0, QR_MAX) : [];
+  } catch (_) { return []; }
+}
+function saveQuickReplies(arr) {
+  const clean = (arr || []).map((s) => String(s || '').trim()).filter(Boolean).slice(0, QR_MAX);
+  try { localStorage.setItem(qrKey(), JSON.stringify(clean)); } catch (_) {}
+  return clean;
+}
+
+// Editor popover (manage up to 5).
+const qrManageBtn = document.getElementById('qr-manage');
+const qrEditor = document.getElementById('qr-editor');
+const qrInputsWrap = document.getElementById('qr-inputs');
+function buildQrEditor() {
+  const vals = loadQuickReplies();
+  let html = '';
+  for (let i = 0; i < QR_MAX; i++) {
+    html += `<input type="text" class="qr-input" maxlength="300" placeholder="Quick reply ${i + 1}" value="${escapeHtml(vals[i] || '')}">`;
+  }
+  if (qrInputsWrap) qrInputsWrap.innerHTML = html;
+}
+function openQrEditor() { buildQrEditor(); if (qrEditor) qrEditor.hidden = false; hideQuickBubbles(); }
+function closeQrEditor() { if (qrEditor) qrEditor.hidden = true; }
+if (qrManageBtn) qrManageBtn.addEventListener('click', () => { (qrEditor && qrEditor.hidden) ? openQrEditor() : closeQrEditor(); });
+const qrSaveBtn = document.getElementById('qr-save');
+const qrCancelBtn = document.getElementById('qr-cancel');
+if (qrCancelBtn) qrCancelBtn.addEventListener('click', closeQrEditor);
+if (qrSaveBtn) qrSaveBtn.addEventListener('click', () => {
+  saveQuickReplies(Array.from(qrInputsWrap.querySelectorAll('.qr-input')).map((el) => el.value));
+  closeQrEditor();
+  showMsgToast('Saved', 'Your quick replies are updated.');
+});
+
+// Bubble strip above the composer.
+const quickRepliesBox = document.getElementById('quick-replies');
+function hideQuickBubbles() { if (quickRepliesBox) { quickRepliesBox.hidden = true; quickRepliesBox.innerHTML = ''; } }
+function showQuickBubbles() {
+  if (!quickRepliesBox || !chatActive) return;
+  const list = loadQuickReplies();
+  if (!list.length) { hideQuickBubbles(); return; }
+  quickRepliesBox.innerHTML = '<div class="qr-label">Quick replies · tap to send</div>' +
+    list.map((t) => `<button type="button" class="qr-bubble">${escapeHtml(t)}</button>`).join('');
+  quickRepliesBox.hidden = false;
+}
+function refreshQuickBubbles() {
+  if (qrEditor && !qrEditor.hidden) { hideQuickBubbles(); return; }
+  const focused = document.activeElement === chatTextEl;
+  const empty = chatTextEl.value.trim() === '';
+  if (focused && empty) showQuickBubbles(); else hideQuickBubbles();
+}
+chatTextEl.addEventListener('focus', refreshQuickBubbles);
+chatTextEl.addEventListener('input', refreshQuickBubbles);
+chatTextEl.addEventListener('blur', () => setTimeout(hideQuickBubbles, 120));
+if (quickRepliesBox) {
+  // mousedown-preventDefault keeps the textarea focused so blur doesn't race the click.
+  quickRepliesBox.addEventListener('mousedown', (e) => { if (e.target.closest('.qr-bubble')) e.preventDefault(); });
+  quickRepliesBox.addEventListener('click', (e) => {
+    const b = e.target.closest('.qr-bubble'); if (!b) return;
+    const text = b.textContent;
+    b.remove();                                           // hide the one just sent
+    if (!quickRepliesBox.querySelector('.qr-bubble')) hideQuickBubbles();
+    deliverChatText(text);
+  });
+}
 
 // --- Recording ---
 // Flow:  idle --mic--> recording --pause--> preview(listen) --send/trash-->

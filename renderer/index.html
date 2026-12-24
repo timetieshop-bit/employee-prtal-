@@ -337,6 +337,17 @@
             </div>
             <button id="sale-processed-toggle" class="sale-proc-toggle" hidden></button>
             <button id="work-toggle" class="work-toggle" hidden></button>
+            <button id="qr-manage" class="icon-btn qr-manage" title="Quick replies" aria-label="Quick replies">⚡</button>
+          </div>
+
+          <!-- Quick-reply editor: up to 5 saved messages, per user. -->
+          <div id="qr-editor" class="qr-editor" hidden>
+            <div class="qr-editor-head">Quick replies <span class="qr-dim">· up to 5</span></div>
+            <div id="qr-inputs" class="qr-inputs"></div>
+            <div class="qr-editor-actions">
+              <button type="button" id="qr-cancel" class="qr-btn sec">Cancel</button>
+              <button type="button" id="qr-save" class="qr-btn">Save</button>
+            </div>
           </div>
 
           <!-- #sale hint for employees chatting with a taker -->
@@ -344,6 +355,10 @@
           <!-- Active sale cards for this conversation -->
           <div id="group-sales" class="group-sales"></div>
           <div id="chat-messages" class="chat-messages"></div>
+
+          <!-- Quick-reply bubbles: shown when the empty message box is focused;
+               tapping one sends it and removes that bubble. -->
+          <div id="quick-replies" class="quick-replies" hidden></div>
 
           <form id="chat-form" class="chat-input">
             <button type="button" id="sale-compose-btn" class="sale-compose-btn" title="Start a sale" hidden>#sale</button>
