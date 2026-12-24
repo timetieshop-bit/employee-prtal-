@@ -461,13 +461,20 @@ class InboundPhone extends EventEmitter {
     const caller = (msg.headers['x-caller'] || '').trim() || ((/sip:([^@]+)@/.exec(msg.headers['from'] || '') || [])[1] || 'unknown');
     let via = '';
     try { via = decodeURIComponent((msg.headers['x-via-name'] || '').trim()); } catch (_) { via = (msg.headers['x-via-name'] || '').trim(); }
+    // Lead details (outbound auto-dialer): X-Lead-Name is the mapped name, X-Lead-Data
+    // is a URL-encoded JSON object of the other mapped CSV columns (address, zip, …).
+    // Only fields the lead actually has are present, so the UI can show them dynamically.
+    let leadName = '';
+    try { leadName = decodeURIComponent((msg.headers['x-lead-name'] || '').trim()); } catch (_) { leadName = (msg.headers['x-lead-name'] || '').trim(); }
+    let lead = null;
+    try { const raw = (msg.headers['x-lead-data'] || '').trim(); if (raw) { const o = JSON.parse(decodeURIComponent(raw)); if (o && typeof o === 'object') lead = o; } } catch (_) { lead = null; }
     this.call = {
       callId: msg.headers['call-id'], inviteReq: msg, rinfo, startedAt: Date.now(),
       fromHdr: msg.headers['from'], toHdr: msg.headers['to'], cseqHdr: msg.headers['cseq'], viaHdr: msg.headers['via'],
-      toTag: rnd(6), offer, rtp: null, answered: false, caller, via, muted: false, onhold: false, infoCseq: 1,
+      toTag: rnd(6), offer, rtp: null, answered: false, caller, via, leadName, lead, muted: false, onhold: false, infoCseq: 1,
     };
     this._respond(msg, rinfo, 180, 'Ringing', [`Contact: ${this._contact()}`]);
-    this.emit('incoming', { caller, via });
+    this.emit('incoming', { caller, via, leadName, lead });
   }
   answer() {
     const c = this.call; if (!c || c.answered) return;

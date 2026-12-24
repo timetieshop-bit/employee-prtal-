@@ -1724,6 +1724,13 @@ html, body { overflow-x: hidden; }                 /* the whole app never scroll
 .ob-badge { font-size: 13px; font-weight: 800; color: #b45309; }
 .ob-state { margin-left: auto; font-size: 11px; font-weight: 800; padding: 4px 11px; border-radius: 999px; background: #dcfce7; color: #15803d; }
 .ob-lead { display: flex; align-items: center; gap: 12px; padding: 13px; border-radius: 14px; background: #fff; border: 1px solid #e8edf3; box-shadow: 0 2px 10px rgba(15,23,42,.05); }
+/* Dynamic lead details — one row per field the lead actually has. */
+.ob-lead-details { display: flex; flex-direction: column; gap: 0; border-radius: 12px; background: #fff; border: 1px solid #e8edf3; overflow: hidden; }
+.ob-lead-details[hidden] { display: none; }
+.ob-ld-row { display: flex; gap: 10px; padding: 8px 12px; font-size: 13px; border-top: 1px solid #f1f4f8; }
+.ob-ld-row:first-child { border-top: 0; }
+.ob-ld-l { flex: 0 0 34%; color: #64748b; font-weight: 600; }
+.ob-ld-v { flex: 1 1 auto; color: #0f172a; word-break: break-word; }
 .ob-ctls { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 
 /* On-hold queue badge on the broadcast call card */

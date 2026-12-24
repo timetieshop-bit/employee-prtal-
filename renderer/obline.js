@@ -15,12 +15,10 @@
   if (!pane || !P || !P.oblineStart) return;
 
   const DISPOSITIONS = [
-    ['sale', 'Sale'], ['interested', 'Interested'], ['callback', 'Callback'],
-    ['not_interested', 'Not interested'], ['wrong_number', 'Wrong number'],
-    ['dnc', 'Do not call'], ['other', 'Other'],
+    ['not_interested', 'Not interested'], ['sale', 'Sale'],
   ];
 
-  let enabled = false, started = false, hbTimer = null, onCall = false, curCaller = '';
+  let enabled = false, started = false, hbTimer = null, onCall = false, curCaller = '', curLeadName = '', curLead = null;
 
   // ---------- UI card ----------
   function card() {
@@ -35,6 +33,7 @@
           <div class="ad2-lead-main"><div class="ad2-name" id="ob-name">Customer</div>
             <div class="ad2-phone" id="ob-phone"></div></div>
           <div class="ad2-timer" id="ob-timer">00:00</div></div>
+        <div id="ob-lead-details" class="ob-lead-details" hidden></div>
         <div class="ob-ctls"><button class="ad2-ctl" id="ob-mute"><span class="ad2-ctl-ic">🎙️</span><span class="ad2-ctl-tx">Mute</span></button>
           <button class="ad2-ctl" id="ob-hold"><span class="ad2-ctl-ic">⏸</span><span class="ad2-ctl-tx">Hold</span></button>
           <button class="ad2-ctl danger" id="ob-end"><span class="ad2-ctl-ic">📵</span><span class="ad2-ctl-tx">End</span></button></div>
@@ -52,11 +51,30 @@
   let tmr = null, tmrStart = 0;
   function startTimer() { tmrStart = Date.now(); if (tmr) return; tmr = setInterval(() => { const s = Math.floor((Date.now() - tmrStart) / 1000); const t = $('ob-timer'); if (t) t.textContent = String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0'); }, 500); }
   function stopTimer() { if (tmr) { clearInterval(tmr); tmr = null; } const t = $('ob-timer'); if (t) t.textContent = '00:00'; }
-  function showCard(caller, state) {
+  const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (m) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[m]));
+  const labelize = (k) => String(k).replace(/[_-]+/g, ' ').replace(/\b\w/g, (m) => m.toUpperCase());
+  // Render whatever lead fields THIS lead actually has — nothing is shown for a
+  // field the lead doesn't carry (a number-only lead shows just the number, no
+  // empty "Name"/"Address" rows).
+  function renderLead() {
+    const name = (curLeadName || '').trim();
+    const nm = $('ob-name'); const ph = $('ob-phone'); const av = $('ob-ava');
+    if (nm) nm.textContent = name || curCaller || 'Customer';
+    if (ph) ph.textContent = name ? (curCaller || '') : ''; // if we have a name, the number goes on the second line; otherwise the name line already shows the number
+    if (av) av.textContent = initials(name || curCaller);
+    const det = $('ob-lead-details'); if (!det) return;
+    const lead = (curLead && typeof curLead === 'object') ? curLead : {};
+    const order = ['address', 'address2', 'city', 'state', 'zip', 'zipcode', 'postal', 'email', 'company', 'dob', 'notes'];
+    const rows = []; const seen = {};
+    const add = (k, v) => { if (v == null) return; v = String(v).trim(); if (!v) return; rows.push([labelize(k), v]); };
+    for (const k of order) { if (lead[k] != null) { add(k, lead[k]); seen[k] = 1; } }
+    for (const k of Object.keys(lead)) { if (!seen[k] && k !== 'name' && k !== 'number') add(k, lead[k]); }
+    det.innerHTML = rows.map(([l, v]) => `<div class="ob-ld-row"><span class="ob-ld-l">${esc(l)}</span><span class="ob-ld-v">${esc(v)}</span></div>`).join('');
+    det.hidden = rows.length === 0;
+  }
+  function showCard(state) {
     const c = card(); c.hidden = false;
-    $('ob-name').textContent = caller || 'Customer';
-    $('ob-phone').textContent = caller || '';
-    $('ob-ava').textContent = initials(caller);
+    renderLead();
     $('ob-state').textContent = state || 'Connected';
     try { pane.hidden = false; } catch (_) {}
   }
@@ -70,19 +88,21 @@
     if (!ev) return;
     if (ev.type === 'incoming') {
       curCaller = ev.caller || '';
+      curLeadName = ev.leadName || '';
+      curLead = (ev.lead && typeof ev.lead === 'object') ? ev.lead : null;
       onCall = true; muted = false; held = false;
       try { window.OblineAudio && window.OblineAudio.start(); } catch (_) {}
       P.oblineAnswer();
-      showCard(curCaller, 'Connecting…');
+      showCard('Connecting…');
     } else if (ev.type === 'answered') {
-      onCall = true; showCard(curCaller, 'Connected'); startTimer(); beat(true); // refresh on-hold count now
+      onCall = true; showCard('Connected'); startTimer(); beat(true); // refresh on-hold count now
     } else if (ev.type === 'ended' || ev.type === 'failed') {
       endSession();
     }
   });
   function endSession() {
     hideCard();
-    onCall = false; curCaller = ''; muted = false; held = false;
+    onCall = false; curCaller = ''; curLeadName = ''; curLead = null; muted = false; held = false;
     updateWaiting(0);
     const m = $('ob-mute'); if (m) { m.classList.remove('active'); m.querySelector('.ad2-ctl-ic').textContent = '🎙️'; m.querySelector('.ad2-ctl-tx').textContent = 'Mute'; }
     const h = $('ob-hold'); if (h) { h.classList.remove('active'); h.querySelector('.ad2-ctl-tx').textContent = 'Hold'; }
