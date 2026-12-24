@@ -1892,7 +1892,7 @@ function openConversation(c) {
   if (countdownTimer) { clearInterval(countdownTimer); countdownTimer = null; }
   lastMsgId = 0; lastSenderMine = null; lastMsgDate = ''; lastSalesSig = ''; lastReadUpTo = 0;
   trashRecording();  // drop any half-recorded/previewed note when switching threads
-  hideQuickBubbles(); closeQrEditor(); // reset quick-reply UI for the new thread
+  hideQuickBubbles(); closeQrEditor(); qrDismissed = true; // start closed; opens on a click in the box
 
   const name = c.full_name || c.username;
   const av = document.getElementById('chat-convo-avatar');
@@ -2386,8 +2386,8 @@ function refreshQuickBubbles() {
   const empty = chatTextEl.value.trim() === '';
   if (focused && empty) showQuickBubbles(); else hideQuickBubbles();
 }
-chatTextEl.addEventListener('focus', () => { qrDismissed = false; refreshQuickBubbles(); });
-// A click in the box re-opens suggestions even when it was already focused.
+// Opening is click-only: auto-focus on opening a chat must NOT pop the panel, so
+// there is deliberately no 'focus' opener. A real click in the box opens it.
 chatTextEl.addEventListener('click', () => { qrDismissed = false; refreshQuickBubbles(); });
 chatTextEl.addEventListener('input', refreshQuickBubbles);
 chatTextEl.addEventListener('blur', () => setTimeout(hideQuickBubbles, 120));
