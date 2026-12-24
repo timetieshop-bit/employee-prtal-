@@ -348,15 +348,28 @@
           <form id="chat-form" class="chat-input">
             <button type="button" id="sale-compose-btn" class="sale-compose-btn" title="Start a sale" hidden>#sale</button>
             <textarea id="chat-text" placeholder="Type message here" autocomplete="off" maxlength="2000" rows="1"></textarea>
-            <button type="button" id="chat-mic" class="chat-mic" title="Record voice note" aria-label="Record voice note">🎤</button>
+            <button type="button" id="chat-mic" class="chat-mic" title="Record voice note" aria-label="Record voice note">
+              <svg viewBox="0 0 24 24" width="21" height="21" fill="currentColor" aria-hidden="true">
+                <path d="M12 15a3.5 3.5 0 0 0 3.5-3.5v-5a3.5 3.5 0 0 0-7 0v5A3.5 3.5 0 0 0 12 15z"/>
+                <path d="M18 11.5a1 1 0 1 1 2 0A8 8 0 0 1 13 19.44V22a1 1 0 1 1-2 0v-2.56A8 8 0 0 1 4 11.5a1 1 0 1 1 2 0 6 6 0 0 0 12 0z"/>
+              </svg>
+            </button>
             <button type="submit" class="chat-send" title="Send" aria-label="Send">➤</button>
           </form>
-          <!-- WhatsApp-style recording bar: overlays the composer while recording -->
+          <!-- Recording / review bar: overlays the composer. While recording it shows
+               a pulsing dot + pause (to review) + send; while reviewing it shows a play
+               button + progress so the recording can be heard before sending. Trash
+               discards either one and returns to the composer to record again. -->
           <div id="chat-recbar" class="chat-recbar" hidden>
-            <button type="button" id="rec-cancel" class="rec-cancel" title="Cancel" aria-label="Cancel">🗑</button>
-            <span class="rec-dot"></span>
-            <span id="rec-time" class="rec-time">0:00</span>
-            <span class="rec-hint">Recording…</span>
+            <button type="button" id="rec-cancel" class="rec-ctl rec-trash" title="Delete" aria-label="Delete recording">🗑</button>
+            <span class="rec-dot" id="rec-dot"></span>
+            <button type="button" id="rec-play" class="rec-ctl rec-play" title="Play" aria-label="Play recording" hidden>▶</button>
+            <div class="rec-body">
+              <span id="rec-time" class="rec-time">0:00</span>
+              <div id="rec-prog" class="rec-prog" hidden><div id="rec-prog-fill" class="rec-prog-fill"></div></div>
+              <span class="rec-hint" id="rec-hint">Recording…</span>
+            </div>
+            <button type="button" id="rec-pause" class="rec-ctl rec-pause" title="Pause &amp; review" aria-label="Pause and review">⏸</button>
             <button type="button" id="rec-send" class="rec-send" title="Send voice note" aria-label="Send voice note">➤</button>
           </div>
         </div>

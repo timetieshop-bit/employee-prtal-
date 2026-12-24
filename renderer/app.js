@@ -1890,7 +1890,8 @@ function openConversation(c) {
   headUnread[c.id] = 0; // viewing it clears its docked unread
   if (chatMsgTimer) { clearInterval(chatMsgTimer); chatMsgTimer = null; }
   if (countdownTimer) { clearInterval(countdownTimer); countdownTimer = null; }
-  lastMsgId = 0; lastSenderMine = null; lastMsgDate = ''; lastSalesSig = '';
+  lastMsgId = 0; lastSenderMine = null; lastMsgDate = ''; lastSalesSig = ''; lastReadUpTo = 0;
+  trashRecording(); // drop any half-recorded/previewed note when switching threads
 
   const name = c.full_name || c.username;
   const av = document.getElementById('chat-convo-avatar');
@@ -2206,7 +2207,10 @@ async function loadConversation(scroll) {
 
     const row = document.createElement('div');
     row.className = 'msg ' + (m.mine ? 'mine' : 'theirs') + (grouped ? ' grouped' : '');
-    const timeHtml = `<span class="msg-time">${escapeHtml(fmtTime(m.created_at))}</span>`;
+    row.dataset.mid = m.id;
+    // Read-receipt tick on my own messages (single = sent, double = seen).
+    const tick = m.mine ? `<span class="msg-tick" aria-hidden="true">✓</span>` : '';
+    const metaHtml = `<span class="msg-time">${escapeHtml(fmtTime(m.created_at))}</span>${tick}`;
     if (m.kind === 'voice') {
       const dur = (m.voice && m.voice.dur) ? m.voice.dur : 0;
       row.innerHTML =
@@ -2215,16 +2219,34 @@ async function loadConversation(scroll) {
           `<div class="vn-wave"><div class="vn-prog"></div></div>` +
           `<span class="vn-dur">${escapeHtml(fmtDur(dur))}</span>` +
           `<audio class="vn-audio" preload="none"></audio>` +
-          timeHtml +
+          metaHtml +
         `</div>`;
     } else {
-      row.innerHTML = `<div class="bubble">${renderBody(m.body)}${timeHtml}</div>`;
+      row.innerHTML = `<div class="bubble">${renderBody(m.body)}${metaHtml}</div>`;
     }
     box.appendChild(row);
   }
 
+  applyReadReceipts(res.readUpTo || 0);
   if (incoming > 0) notifyIncoming(chatActive.full_name || chatActive.username || 'New message', '');
   if (res.messages.length || scroll) box.scrollTop = box.scrollHeight;
+}
+
+// Light up every own-message bubble with id <= readUpTo as "seen" (double tick).
+let lastReadUpTo = 0;
+function applyReadReceipts(readUpTo) {
+  if (readUpTo < lastReadUpTo) return; // never walk a receipt backwards
+  lastReadUpTo = readUpTo;
+  const box = document.getElementById('chat-messages');
+  if (!box) return;
+  box.querySelectorAll('.msg.mine').forEach((row) => {
+    const mid = parseInt(row.dataset.mid || '0', 10);
+    const tick = row.querySelector('.msg-tick');
+    if (!tick) return;
+    const seen = mid > 0 && mid <= readUpTo;
+    tick.textContent = seen ? '✓✓' : '✓';
+    tick.classList.toggle('seen', seen);
+  });
 }
 
 // Enter sends, Shift+Enter inserts a new line. Textarea grows with content.
@@ -2266,6 +2288,7 @@ document.getElementById('chat-form').addEventListener('submit', async (e) => {
   if (!text || !chatActive) return;
   input.value = '';
   autoGrowChat();
+  updateComposerMode(); // box is empty again → bring the mic back
   const res = await window.portal.chatSend(chatActive.id, text);
   if (res && res.ok) {
     loadConversation(true); // shows the new message, or the new sale card if #sale
@@ -2297,7 +2320,11 @@ chatTextEl.addEventListener('input', updateComposerMode);
 updateComposerMode();
 
 // --- Recording ---
-let mediaRec = null, recChunks = [], recStream = null, recTimer = null, recStart = 0, recMime = '', recSendOnStop = false;
+// Flow:  idle --mic--> recording --pause--> preview(listen) --send/trash-->
+//        recording --send--> upload ;  recording/preview --trash--> idle.
+let mediaRec = null, recChunks = [], recStream = null, recTimer = null, recStart = 0, recMime = '';
+let recStopMode = 'cancel';                 // what onRecStop should do: send | preview | cancel
+let prevBlob = null, prevDur = 0, prevUrl = '', prevAudio = null; // the reviewable recording
 const REC_MAX_SECS = 600;
 
 function pickRecMime() {
@@ -2307,20 +2334,33 @@ function pickRecMime() {
   }
   return '';
 }
-function showRecBar(on) {
+// view: 'recording' | 'preview' | 'hidden'
+function setRecView(view) {
   const bar = document.getElementById('chat-recbar');
   const form = document.getElementById('chat-form');
-  if (bar) bar.hidden = !on;
-  if (form) form.hidden = on;
+  if (form) form.hidden = (view !== 'hidden');
+  if (bar) bar.hidden = (view === 'hidden');
+  if (view === 'hidden') return;
+  const rec = view === 'recording';
+  const show = (id, on) => { const el = document.getElementById(id); if (el) el.hidden = !on; };
+  show('rec-dot', rec);
+  show('rec-pause', rec);
+  show('rec-hint', rec);
+  show('rec-play', !rec);
+  show('rec-prog', !rec);
+}
+function cleanupRecStream() {
+  if (recStream) { try { recStream.getTracks().forEach((t) => t.stop()); } catch (_) {} recStream = null; }
 }
 function updateRecTime() {
   const el = document.getElementById('rec-time');
   const elapsed = (Date.now() - recStart) / 1000;
   if (el) el.textContent = fmtDur(elapsed);
-  if (elapsed >= REC_MAX_SECS) stopRec(true); // auto-send at the cap
+  if (elapsed >= REC_MAX_SECS) stopRec('send'); // auto-send at the cap
 }
 async function startRec() {
   if (!chatActive || mediaRec) return;
+  discardPreview();
   try {
     recStream = await navigator.mediaDevices.getUserMedia({ audio: true });
   } catch (e) {
@@ -2329,7 +2369,7 @@ async function startRec() {
   }
   recMime = pickRecMime();
   recChunks = [];
-  recSendOnStop = false;
+  recStopMode = 'cancel';
   try { mediaRec = new MediaRecorder(recStream, recMime ? { mimeType: recMime } : undefined); }
   catch (e) { try { mediaRec = new MediaRecorder(recStream); } catch (_) { mediaRec = null; } }
   if (!mediaRec) { cleanupRecStream(); showMsgToast('Can’t record', 'Voice recording is not available here.'); return; }
@@ -2337,33 +2377,78 @@ async function startRec() {
   mediaRec.onstop = onRecStop;
   mediaRec.start();
   recStart = Date.now();
-  showRecBar(true);
+  const t = document.getElementById('rec-time'); if (t) t.textContent = '0:00';
+  setRecView('recording');
   recTimer = setInterval(updateRecTime, 250);
 }
-function stopRec(send) {
-  recSendOnStop = !!send;
+// mode: 'send' (upload now) | 'preview' (stop to review) | 'cancel' (discard)
+function stopRec(mode) {
+  recStopMode = mode;
   if (recTimer) { clearInterval(recTimer); recTimer = null; }
   if (mediaRec && mediaRec.state !== 'inactive') { try { mediaRec.stop(); } catch (_) {} }
-  else { showRecBar(false); cleanupRecStream(); }
-}
-function cleanupRecStream() {
-  if (recStream) { try { recStream.getTracks().forEach((t) => t.stop()); } catch (_) {} recStream = null; }
+  else { setRecView('hidden'); cleanupRecStream(); }
 }
 async function onRecStop() {
   if (recTimer) { clearInterval(recTimer); recTimer = null; }
-  showRecBar(false);
   const dur = Math.round((Date.now() - recStart) / 1000);
   const chunks = recChunks; recChunks = [];
   const type = (mediaRec && mediaRec.mimeType) || recMime || 'audio/webm';
+  const mode = recStopMode;
   mediaRec = null;
   cleanupRecStream();
-  if (!recSendOnStop) return;            // cancelled
-  if (!chunks.length || dur < 1) { showMsgToast('Too short', 'Hold to record a little longer.'); return; }
-  if (!chatActive) return;
+
+  if (mode === 'cancel') { setRecView('hidden'); return; }
+  if (!chunks.length || dur < 1) { setRecView('hidden'); showMsgToast('Too short', 'Hold to record a little longer.'); return; }
   const blob = new Blob(chunks, { type });
+
+  if (mode === 'preview') {
+    // Stage the recording for review: show the preview bar with a play button.
+    prevBlob = blob; prevDur = dur;
+    try { prevUrl = URL.createObjectURL(blob); } catch (_) { prevUrl = ''; }
+    prevAudio = prevUrl ? new Audio(prevUrl) : null;
+    wirePreviewAudio();
+    const t = document.getElementById('rec-time'); if (t) t.textContent = fmtDur(dur);
+    const f = document.getElementById('rec-prog-fill'); if (f) f.style.width = '0%';
+    setRecView('preview');
+    return;
+  }
+  // mode === 'send'
+  setRecView('hidden');
+  await uploadVoice(blob, blob.type || type, dur);
+}
+function wirePreviewAudio() {
+  if (!prevAudio) return;
+  const playBtn = document.getElementById('rec-play');
+  const fill = document.getElementById('rec-prog-fill');
+  const timeEl = document.getElementById('rec-time');
+  prevAudio.addEventListener('play', () => { if (playBtn) playBtn.textContent = '⏸'; });
+  prevAudio.addEventListener('pause', () => { if (playBtn) playBtn.textContent = '▶'; });
+  prevAudio.addEventListener('timeupdate', () => {
+    const total = (isFinite(prevAudio.duration) && prevAudio.duration > 0) ? prevAudio.duration : prevDur;
+    if (fill && total) fill.style.width = Math.min(100, (prevAudio.currentTime / total) * 100) + '%';
+    if (timeEl) timeEl.textContent = fmtDur(Math.max(0, (total || 0) - prevAudio.currentTime));
+  });
+  prevAudio.addEventListener('ended', () => {
+    if (playBtn) playBtn.textContent = '▶';
+    if (fill) fill.style.width = '0%';
+    if (timeEl) timeEl.textContent = fmtDur(prevDur);
+  });
+}
+function togglePreviewPlay() {
+  if (!prevAudio) return;
+  if (prevAudio.paused) { stopAllVoiceExcept(null); try { prevAudio.play(); } catch (_) {} }
+  else prevAudio.pause();
+}
+function discardPreview() {
+  if (prevAudio) { try { prevAudio.pause(); } catch (_) {} }
+  if (prevUrl) { try { URL.revokeObjectURL(prevUrl); } catch (_) {} }
+  prevAudio = null; prevUrl = ''; prevBlob = null; prevDur = 0;
+}
+async function uploadVoice(blob, type, dur) {
+  if (!chatActive) return;
   let b64 = '';
   try { b64 = await blobToB64(blob); } catch (_) { showMsgToast('Not sent', 'Could not read the recording.'); return; }
-  const res = await window.portal.chatVoiceSend(chatActive.id, b64, blob.type || type, dur);
+  const res = await window.portal.chatVoiceSend(chatActive.id, b64, type, dur);
   if (res && res.ok) loadConversation(true);
   else if (res && res.error === 'too_large') showMsgToast('Too long', 'That voice note is too large to send.');
   else showMsgToast('Not sent', 'Your voice note could not be sent. Please try again.');
@@ -2376,17 +2461,37 @@ function blobToB64(blob) {
     r.readAsDataURL(blob);
   });
 }
-if (micBtn) micBtn.addEventListener('click', () => { if (mediaRec) stopRec(true); else startRec(); });
+// Trash: discard whatever is in flight and return to the composer (ready to re-record).
+function trashRecording() {
+  if (mediaRec) { stopRec('cancel'); }
+  else { discardPreview(); setRecView('hidden'); }
+}
+// Send: from recording, stop-and-send; from preview, upload the reviewed clip.
+async function sendRecording() {
+  if (mediaRec) { stopRec('send'); return; }
+  if (prevBlob) {
+    const blob = prevBlob, dur = prevDur, type = prevBlob.type || 'audio/webm';
+    discardPreview(); setRecView('hidden');
+    await uploadVoice(blob, type, dur);
+  }
+}
+
+if (micBtn) micBtn.addEventListener('click', () => { if (!mediaRec && !prevBlob) startRec(); });
+const recPauseBtn = document.getElementById('rec-pause');
+const recPlayBtn = document.getElementById('rec-play');
 const recSendBtn = document.getElementById('rec-send');
 const recCancelBtn = document.getElementById('rec-cancel');
-if (recSendBtn) recSendBtn.addEventListener('click', () => stopRec(true));
-if (recCancelBtn) recCancelBtn.addEventListener('click', () => stopRec(false));
+if (recPauseBtn) recPauseBtn.addEventListener('click', () => stopRec('preview')); // pause -> review
+if (recPlayBtn) recPlayBtn.addEventListener('click', togglePreviewPlay);
+if (recSendBtn) recSendBtn.addEventListener('click', sendRecording);
+if (recCancelBtn) recCancelBtn.addEventListener('click', trashRecording);
 
 // --- Playback (lazy: fetch bytes on first play, cache a blob URL per note) ---
 function stopAllVoiceExcept(keep) {
   document.querySelectorAll('.vn-audio').forEach((a) => {
     if (a !== keep && !a.paused) { try { a.pause(); } catch (_) {} }
   });
+  if (prevAudio && prevAudio !== keep && !prevAudio.paused) { try { prevAudio.pause(); } catch (_) {} }
 }
 const chatMsgBox = document.getElementById('chat-messages');
 if (chatMsgBox) chatMsgBox.addEventListener('click', async (e) => {

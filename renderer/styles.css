@@ -424,6 +424,11 @@ html, body {
 .msg-time { display: inline-block; float: right; font-size: 10px; margin: 6px 0 -2px 10px; opacity: .7; font-variant-numeric: tabular-nums; }
 .msg.mine .msg-time { color: #e8f0fe; }
 .msg.theirs .msg-time { color: var(--muted); }
+/* Ticks only appear on my own (blue) bubbles: white single = sent, bright
+   contrasting double = seen so it stands out against the blue. */
+.msg-tick { float: right; font-size: 11px; margin: 6px 0 -2px 4px; letter-spacing: -1px; color: #ffffff; opacity: .85; font-weight: 700; }
+.msg-tick.seen { color: #5ff0c8; opacity: 1; } /* prominent aqua double-check when seen */
+.bubble.voice .msg-tick { float: none; margin: 0 0 0 1px; align-self: flex-end; }
 
 .chat-input { display: flex; align-items: flex-end; gap: 8px; padding: 12px; border-top: 1px solid var(--border); }
 .chat-input input, .chat-input textarea {
@@ -447,24 +452,32 @@ html, body {
 /* Mic button — same footprint as send, sits in its place when the box is empty. */
 .chat-mic {
   flex: 0 0 auto; width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center;
-  background: var(--bg); color: var(--text); border: 1px solid var(--border); cursor: pointer; font-size: 16px; padding: 0;
+  background: var(--accent); color: #fff; border: none; cursor: pointer; padding: 0;
 }
-.chat-mic:hover { background: var(--surface); border-color: var(--accent); }
+.chat-mic:hover { background: var(--accent-600); }
+.chat-mic svg { display: block; }
 
-/* Recording bar — overlays the composer while recording. */
-.chat-recbar { display: flex; align-items: center; gap: 10px; padding: 12px; border-top: 1px solid var(--border); }
+/* Recording / review bar — overlays the composer. */
+.chat-recbar { display: flex; align-items: center; gap: 9px; padding: 12px; border-top: 1px solid var(--border); }
 .chat-recbar[hidden] { display: none; }
-.rec-cancel, .rec-send {
+.rec-ctl, .rec-send {
   flex: 0 0 auto; width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center;
   border: none; cursor: pointer; font-size: 15px; padding: 0;
 }
-.rec-cancel { background: var(--bg); color: var(--danger, #d93025); border: 1px solid var(--border); }
-.rec-cancel:hover { background: var(--surface); }
+.rec-ctl { background: var(--bg); color: var(--text); border: 1px solid var(--border); }
+.rec-ctl:hover { background: var(--surface); border-color: var(--accent); }
+.rec-trash { color: var(--danger, #d93025); }
+.rec-trash:hover { border-color: var(--danger, #d93025); }
 .rec-send { background: var(--accent); color: #fff; margin-left: auto; }
 .rec-send:hover { background: var(--accent-600); }
-.rec-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--danger, #d93025); animation: recPulse 1s ease-in-out infinite; }
-.rec-time { font-size: 13.5px; font-variant-numeric: tabular-nums; color: var(--text); font-weight: 600; }
-.rec-hint { font-size: 12px; color: var(--muted); }
+.rec-body { flex: 1 1 auto; display: flex; align-items: center; gap: 10px; min-width: 0; }
+.rec-dot { flex: 0 0 auto; width: 10px; height: 10px; border-radius: 50%; background: var(--danger, #d93025); animation: recPulse 1s ease-in-out infinite; }
+.rec-time { flex: 0 0 auto; font-size: 13.5px; font-variant-numeric: tabular-nums; color: var(--text); font-weight: 600; }
+.rec-prog { flex: 1 1 auto; height: 4px; border-radius: 2px; background: rgba(0,0,0,.14); overflow: hidden; }
+.rec-prog[hidden] { display: none; }
+.rec-prog-fill { width: 0%; height: 100%; background: var(--accent); border-radius: 2px; transition: width .1s linear; }
+.rec-hint { flex: 1 1 auto; font-size: 12px; color: var(--muted); }
+.rec-hint[hidden], .rec-play[hidden], .rec-pause[hidden], .rec-dot[hidden] { display: none; }
 @keyframes recPulse { 0%,100% { opacity: 1; } 50% { opacity: .25; } }
 
 /* Voice-note bubble. */
