@@ -41,14 +41,14 @@ class SpkProcessor extends AudioWorkletProcessor {
 
     // Buffer depth deepened for agents on a long, jittery international path to the
     // media server (e.g. Pakistan ↔ EU, ~147 ms with intermittent jitter bursts).
-    // A 600–700 ms cushion rides out those bursts so the playout stops time-
+    // A 900–1000 ms cushion rides out those bursts so the playout stops time-
     // stretching to compensate (which is what was heard as distortion), and the
-    // buffer can swell to 1200 ms during a bad jitter spell. Trade-off: more
+    // buffer can swell to 1500 ms during a bad jitter spell. Trade-off: more
     // mouth-to-ear delay — accepted here for smoothness (no packet loss on this
     // link). The real cure is still a media server closer to the agents.
-    this.FLOOR = 4800;  // 600 ms @ 8k — floor the buffer shrinks to (was 400 ms)
-    this.CEIL  = 9600;  // 1200 ms — headroom for a bad jitter spell (was 900 ms)
-    this.prime = 5600;  // 700 ms target cushion (was 450 ms)
+    this.FLOOR = 7200;  // 900 ms @ 8k — floor the buffer shrinks to (was 600 ms)
+    this.CEIL  = 12000; // 1500 ms — headroom for a bad jitter spell (was 1200 ms)
+    this.prime = 8000;  // 1000 ms target cushion (was 700 ms)
     this.playing = false;
     this.stable = 0;
 
