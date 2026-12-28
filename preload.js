@@ -173,6 +173,7 @@ contextBridge.exposeInMainWorld('portal', {
   chatSend: (to, body) => ipcRenderer.invoke('chat:send', { to, body }),
   chatVoiceSend: (to, b64, mime, dur) => ipcRenderer.invoke('chat:voiceSend', { to, b64, mime, dur }),
   chatVoiceGet: (id) => ipcRenderer.invoke('chat:voiceGet', { id }),
+  chatActivity: (to, state) => ipcRenderer.invoke('chat:activity', { to, state }),
 
   // Sale actions (wait / processing / processed / assign) + availability + activity.
   saleAction: (saleId, action, secs, processorId) =>

@@ -2047,6 +2047,11 @@ ipcMain.handle('chat:voiceGet', async (_e, { id }) => {
   try { return await apiCall(`chat_voice_get.php?id=${encodeURIComponent(id)}`, 'GET', null, 30000); }
   catch (e) { return { ok: false, error: 'network' }; }
 });
+// Typing / recording presence (fire-and-forget; short timeout).
+ipcMain.handle('chat:activity', async (_e, { to, state }) => {
+  try { return await apiCall('chat_activity.php', 'POST', { to, state }, 8000); }
+  catch (e) { return { ok: false, error: 'network' }; }
+});
 
 // --- Group chat + sale dispatch IPC ---------------------------------------
 ipcMain.handle('sale:action', async (_e, { saleId, action, secs, processorId }) => {

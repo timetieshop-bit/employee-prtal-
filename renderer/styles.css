@@ -480,6 +480,15 @@ html, body {
 .rec-hint[hidden], .rec-play[hidden], .rec-pause[hidden], .rec-dot[hidden] { display: none; }
 @keyframes recPulse { 0%,100% { opacity: 1; } 50% { opacity: .25; } }
 
+/* Peer activity line (typing… / recording audio…) — replaces the role line. */
+.chat-peer-activity { color: var(--accent); font-weight: 600; font-style: italic; }
+.chat-peer-activity[hidden] { display: none; }
+
+/* Live mic waveform while recording. */
+.rec-wave { flex: 1 1 auto; display: flex; align-items: center; gap: 2px; height: 22px; overflow: hidden; }
+.rec-wave[hidden] { display: none; }
+.rec-wave-bar { flex: 1 1 0; min-width: 2px; height: 2px; border-radius: 2px; background: var(--danger, #d93025); transition: height .08s linear; align-self: center; }
+
 /* Quick replies — saved canned messages. */
 .qr-manage { font-size: 15px; }
 /* Suggestion chips — deliberately NOT shaped like sent message bubbles: pill

@@ -1893,6 +1893,7 @@ function openConversation(c) {
   lastMsgId = 0; lastSenderMine = null; lastMsgDate = ''; lastSalesSig = ''; lastReadUpTo = 0;
   trashRecording();  // drop any half-recorded/previewed note when switching threads
   hideQuickBubbles(); closeQrEditor(); qrDismissed = true; // start closed; opens on a click in the box
+  showPeerActivity(''); lastActState = ''; if (typingIdleTimer) { clearTimeout(typingIdleTimer); typingIdleTimer = null; }
 
   const name = c.full_name || c.username;
   const av = document.getElementById('chat-convo-avatar');
@@ -2230,6 +2231,7 @@ async function loadConversation(scroll) {
   }
 
   applyReadReceipts(res.readUpTo || 0);
+  showPeerActivity(res.peerActivity || '');
   if (incoming > 0) notifyIncoming(chatActive.full_name || chatActive.username || 'New message', '');
   if (res.messages.length || scroll) box.scrollTop = box.scrollHeight;
 }
@@ -2287,6 +2289,7 @@ document.getElementById('sale-compose-btn').addEventListener('click', () => {
 // the quick-reply bubbles.
 async function deliverChatText(text) {
   if (!text || !chatActive) return;
+  stopTypingSignal(); // message going out → no longer "typing"
   const res = await window.portal.chatSend(chatActive.id, text);
   if (res && res.ok) {
     loadConversation(true); // shows the new message, or the new sale card if #sale
@@ -2403,6 +2406,74 @@ if (quickRepliesBox) {
   });
 }
 
+// ---- Typing / recording presence ----------------------------------------
+const peerActEl = document.getElementById('chat-peer-activity');
+const chatRoleEl = document.getElementById('chat-with-role');
+function showPeerActivity(state) {
+  if (!peerActEl) return;
+  const label = state === 'typing' ? 'typing…' : state === 'recording' ? 'recording audio…' : '';
+  peerActEl.textContent = label;
+  peerActEl.hidden = !label;
+  if (chatRoleEl) chatRoleEl.hidden = !!label; // the activity line replaces the role line
+}
+// Outgoing signal, throttled: re-send typing/recording at most every 2.5s to keep
+// the peer's 6s window alive; always send a change and 'idle' immediately.
+let lastActState = '', lastActSent = 0, typingIdleTimer = null;
+function sendActivity(state) {
+  if (!chatActive) return;
+  const now = Date.now();
+  if (state === lastActState && state !== 'idle' && (now - lastActSent) < 2500) return;
+  lastActState = state; lastActSent = now;
+  try { window.portal.chatActivity(chatActive.id, state); } catch (_) {}
+}
+function signalTyping() {
+  if (!chatActive) return;
+  sendActivity('typing');
+  if (typingIdleTimer) clearTimeout(typingIdleTimer);
+  typingIdleTimer = setTimeout(() => sendActivity('idle'), 3500); // went quiet
+}
+function stopTypingSignal() { if (typingIdleTimer) { clearTimeout(typingIdleTimer); typingIdleTimer = null; } sendActivity('idle'); }
+chatTextEl.addEventListener('input', () => { if (chatTextEl.value.trim()) signalTyping(); });
+
+// Live mic waveform while recording (WhatsApp-style scrolling bars).
+const WAVE_BARS = 44;
+let waveCtx = null, waveAnalyser = null, waveRAF = null, waveBars = [], waveHeights = [];
+function startWaveform(stream) {
+  const waveEl = document.getElementById('rec-wave');
+  if (!waveEl || !stream) return;
+  waveEl.innerHTML = ''; waveBars = []; waveHeights = new Array(WAVE_BARS).fill(2);
+  for (let i = 0; i < WAVE_BARS; i++) { const b = document.createElement('span'); b.className = 'rec-wave-bar'; waveEl.appendChild(b); waveBars.push(b); }
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    waveCtx = new AC();
+    const src = waveCtx.createMediaStreamSource(stream);
+    waveAnalyser = waveCtx.createAnalyser();
+    waveAnalyser.fftSize = 512;
+    src.connect(waveAnalyser);
+  } catch (_) { waveCtx = null; return; }
+  const data = new Uint8Array(waveAnalyser.fftSize);
+  let last = 0;
+  const tick = (ts) => {
+    waveRAF = requestAnimationFrame(tick);
+    if (ts - last < 80) return; // ~12 new bars/sec
+    last = ts;
+    waveAnalyser.getByteTimeDomainData(data);
+    let peak = 0;
+    for (let i = 0; i < data.length; i++) { const v = Math.abs(data[i] - 128) / 128; if (v > peak) peak = v; }
+    const h = Math.max(2, Math.min(18, Math.round(peak * 24)));
+    waveHeights.push(h); waveHeights.shift();
+    for (let i = 0; i < waveBars.length; i++) waveBars[i].style.height = waveHeights[i] + 'px';
+  };
+  waveRAF = requestAnimationFrame(tick);
+}
+function stopWaveform() {
+  if (waveRAF) { cancelAnimationFrame(waveRAF); waveRAF = null; }
+  if (waveCtx) { try { waveCtx.close(); } catch (_) {} waveCtx = null; }
+  waveAnalyser = null;
+  const waveEl = document.getElementById('rec-wave');
+  if (waveEl) waveEl.innerHTML = '';
+}
+
 // --- Recording ---
 // Flow:  idle --mic--> recording --pause--> preview(listen) --send/trash-->
 //        recording --send--> upload ;  recording/preview --trash--> idle.
@@ -2430,6 +2501,7 @@ function setRecView(view) {
   show('rec-dot', rec);
   show('rec-pause', rec);
   show('rec-hint', rec);
+  show('rec-wave', rec);
   show('rec-play', !rec);
   show('rec-prog', !rec);
 }
@@ -2463,6 +2535,8 @@ async function startRec() {
   recStart = Date.now();
   const t = document.getElementById('rec-time'); if (t) t.textContent = '0:00';
   setRecView('recording');
+  startWaveform(recStream);
+  sendActivity('recording');
   recTimer = setInterval(updateRecTime, 250);
 }
 // mode: 'send' (upload now) | 'preview' (stop to review) | 'cancel' (discard)
@@ -2470,10 +2544,12 @@ function stopRec(mode) {
   recStopMode = mode;
   if (recTimer) { clearInterval(recTimer); recTimer = null; }
   if (mediaRec && mediaRec.state !== 'inactive') { try { mediaRec.stop(); } catch (_) {} }
-  else { setRecView('hidden'); cleanupRecStream(); }
+  else { stopWaveform(); setRecView('hidden'); cleanupRecStream(); sendActivity('idle'); }
 }
 async function onRecStop() {
   if (recTimer) { clearInterval(recTimer); recTimer = null; }
+  stopWaveform();
+  sendActivity('idle');
   const dur = Math.round((Date.now() - recStart) / 1000);
   const chunks = recChunks; recChunks = [];
   const type = (mediaRec && mediaRec.mimeType) || recMime || 'audio/webm';
