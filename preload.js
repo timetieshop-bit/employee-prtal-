@@ -34,6 +34,7 @@ contextBridge.exposeInMainWorld('portal', {
   // Report the foreground tab's host so the main process can proxy a proxied
   // site's whole context (third-party chat/sensor domains included).
   activeSite: (host) => { try { ipcRenderer.send('proxy:active-site', host || ''); } catch (_) {} },
+  onWvDiag: (cb) => { try { ipcRenderer.on('wv:diag', (_e, d) => { try { cb(d); } catch (_) {} }); } catch (_) {} },
   onFindOpen: (cb) => ipcRenderer.on('find:open', () => cb()),
   onFindClose: (cb) => ipcRenderer.on('find:close', () => cb()),
   onDownloadDone: (cb) => ipcRenderer.on('download:done', (_e, info) => cb(info)),

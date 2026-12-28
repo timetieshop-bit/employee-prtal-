@@ -99,6 +99,28 @@ try {
   } catch (_) {}
 })();
 
+// --- DEBUG: forward page JS errors / rejections / resource failures to the
+//     on-screen diagnostics panel so we can see why a page renders blank. ---
+(() => {
+  let ipc = null;
+  try { ipc = require('electron').ipcRenderer; } catch (_) { ipc = null; }
+  if (!ipc) return;
+  const send = (kind, msg, extra) => { try { ipc.send('wv:pageerror', { kind, msg: String(msg == null ? '' : msg), extra: String(extra || '') }); } catch (_) {} };
+  window.addEventListener('error', (e) => {
+    const tgt = e && e.target;
+    if (tgt && tgt !== window && tgt.tagName) {
+      send('RES-FAIL', (tgt.tagName || '') + ' ' + (tgt.src || tgt.href || '')); // img/script/link failed to load
+    } else {
+      const stk = e && e.error && e.error.stack ? e.error.stack.split('\n').slice(0, 3).join(' | ') : '';
+      send('PAGE-ERR', (e && e.message) || 'error', (e && e.filename ? e.filename.split('/').pop() + ':' + e.lineno : '') + (stk ? '  ' + stk : ''));
+    }
+  }, true);
+  window.addEventListener('unhandledrejection', (e) => {
+    const r = e && e.reason;
+    send('PROMISE-REJECT', (r && (r.message || r)) || 'unhandledrejection', r && r.stack ? r.stack.split('\n').slice(0, 3).join(' | ') : '');
+  });
+})();
+
 (() => {
   let ipc = null;
   try { ipc = require('electron').ipcRenderer; } catch (_) { ipc = null; }

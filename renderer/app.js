@@ -522,13 +522,29 @@ function createTab(url = HOME_URL, activate = true, opts = {}) {
   //     failures, crashes). Shown in an on-screen panel (Ctrl+Shift+D); hard
   //     failures auto-open it. See wvDiag() below. ---
   view.addEventListener('console-message', (e) => {
-    if (e.level >= 2) wvDiag(e.level >= 3 ? 'ERR' : 'WARN',
-      (e.message || '') + (e.sourceId ? ('  @' + String(e.sourceId).split('/').pop() + ':' + e.line) : ''), false);
+    // Log ALL levels — a blank SPA may only log at info/warn, and the level numbering
+    // varies by engine version, so don't filter.
+    const lv = ['LOG', 'WARN', 'ERR', 'DBG'][e.level] || ('L' + e.level);
+    wvDiag(lv, (e.message || '') + (e.sourceId ? ('  @' + String(e.sourceId).split('/').pop() + ':' + e.line) : ''), e.level >= 2);
   });
   view.addEventListener('did-fail-load', (e) => {
-    if (e.isMainFrame && e.errorCode !== -3) wvDiag('LOAD-FAIL', e.errorCode + ' ' + (e.errorDescription || '') + '  ' + (e.validatedURL || ''), true);
+    if (e.errorCode !== -3) wvDiag('LOAD-FAIL', (e.isMainFrame ? 'main ' : 'frame ') + e.errorCode + ' ' + (e.errorDescription || '') + '  ' + (e.validatedURL || ''), true);
   });
-  view.addEventListener('did-finish-load', () => { wvDiag('LOADED', tab.url || '', false); });
+  view.addEventListener('did-finish-load', () => {
+    wvDiag('LOADED', tab.url || '', false);
+    // Probe what actually rendered — is the body empty (app didn't bootstrap),
+    // hidden (CSS), or is the content inside an iframe?
+    try {
+      view.executeJavaScript(
+        '(function(){try{var b=document.body;var cs=b?getComputedStyle(b):null;return JSON.stringify({' +
+        'title:document.title,bodyKids:b?b.childElementCount:-1,textLen:b?((b.innerText||"").trim().length):-1,' +
+        'htmlLen:(document.documentElement.outerHTML||"").length,frames:window.frames.length,' +
+        'disp:cs?cs.display:"",vis:cs?cs.visibility:"",bg:cs?cs.backgroundColor:"",' +
+        'firstKid:b&&b.firstElementChild?(b.firstElementChild.tagName+"#"+(b.firstElementChild.id||"")+"."+(b.firstElementChild.className||"").toString().slice(0,60)):""' +
+        '});}catch(e){return "probe-err:"+e.message;}})()', false
+      ).then((r) => wvDiag('DOM', r, true)).catch((err) => wvDiag('DOM', 'probe failed: ' + err, true));
+    } catch (_) {}
+  });
   view.addEventListener('render-process-gone', (e) => { wvDiag('CRASH', (e && e.reason) || 'render-process-gone', true); });
   view.addEventListener('crashed', () => { wvDiag('CRASH', 'crashed', true); });
   // Clipboard isolation is handled by the webview preload (runs before page
@@ -608,6 +624,13 @@ window.addEventListener('keydown', (e) => {
     box.style.display = box.style.display === 'none' ? 'block' : 'none';
   }
 });
+// Page-level JS errors / promise rejections / resource failures relayed from the
+// webview preload (these don't always surface as console-message events).
+try {
+  if (window.portal && window.portal.onWvDiag) {
+    window.portal.onWvDiag((d) => wvDiag((d && d.kind) || 'PAGE-ERR', ((d && d.msg) || '') + (d && d.extra ? '  ' + d.extra : ''), true));
+  }
+} catch (_) {}
 
 function activateTab(id) {
   activeId = id;

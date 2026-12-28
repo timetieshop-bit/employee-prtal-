@@ -1968,6 +1968,11 @@ ipcMain.on('shift:end', (_e, ms) => { currentShiftEndMs = Number(ms) || 0; });
 // context of a proxied site rides the proxy and other sites stay direct (see
 // applyProxy). Debounced; a no-op in 'all' mode and when nothing changed.
 let proxyActiveTimer = null;
+// DEBUG: relay page JS errors from a webview preload to the UI's diagnostics panel.
+ipcMain.on('wv:pageerror', (_e, data) => {
+  try { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('wv:diag', data); } catch (_) {}
+});
+
 ipcMain.on('proxy:active-site', (_e, host) => {
   const h = String(host || '').toLowerCase().replace(/^www\./, '');
   if (h === activeSiteHost) return;
