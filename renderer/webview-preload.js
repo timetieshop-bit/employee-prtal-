@@ -16,33 +16,6 @@ try {
 } catch (_) { try { window.__EP_APP = true; window.__EMPLOYEE_PORTAL = true; } catch (__) {} }
 
 // ============================================================
-// SharedArrayBuffer sanity (THE big one that blocked Allstate).
-// The app force-enables SAB app-wide via the 'SharedArrayBuffer' feature switch (its
-// softphone audio needs it) — but that also exposes window.SharedArrayBuffer inside
-// these embedded websites even though they are NOT cross-origin isolated. In a real
-// Chrome/Edge, SharedArrayBuffer ONLY exists when self.crossOriginIsolated === true;
-// SAB present + crossOriginIsolated false is an impossible combo and a hard bot
-// signal (exactly what the standalone test browser, which lacks this switch, never
-// shows). So on a non-isolated page we remove SharedArrayBuffer, making the site see
-// precisely what normal Chrome exposes. Runs FIRST, before any page/sensor script.
-// The app's own renderer (phones) is unaffected — this preload only runs in webviews.
-try {
-  if (!self.crossOriginIsolated && typeof SharedArrayBuffer !== 'undefined') {
-    // Hide SAB on non-isolated pages so the fingerprint matches normal Chrome
-    // (SAB only exists there when crossOriginIsolated). CRITICAL: only by actually
-    // REMOVING the property. We must NEVER replace it with a getter that returns
-    // undefined — that leaves ('SharedArrayBuffer' in window) === true while the
-    // value is undefined, an impossible state real Chrome never shows. Sites that
-    // feature-detect via `in` then use the value as a constructor break on it:
-    // Salesforce Aura did exactly this (`new window.SharedArrayBuffer()`), throwing
-    // "f is not a function" and rendering a blank page. If the property can't be
-    // deleted on this engine, LEAVE IT NATIVE — a working page beats a perfect
-    // fingerprint, and a real (callable) constructor keeps those sites working.
-    try { delete window.SharedArrayBuffer; } catch (_) {}
-  }
-} catch (_) {}
-
-// ============================================================
 // Browser-fidelity normalization (injected into the page's MAIN world)
 // The webview now runs with STANDARD contextIsolation (so Salesforce Lightning boots),
 // so this isolated-world preload can't touch the page's own window/navigator directly.
@@ -62,6 +35,14 @@ try {
     if (/(^|\.)(myentergy\.com|entergy\.com|force\.com|salesforce\.com|salesforce-sites\.com|lightning\.com|forceusercontent\.com|sfdcstatic\.com|site\.com)$/i.test(host)) return;
     const code =
       '(function(){' +
+        // Hide SharedArrayBuffer on non-isolated pages. The app enables SAB app-wide
+        // for the softphone, which exposes it inside embedded sites even though they
+        // are NOT cross-origin isolated — an impossible combo in real Chrome and a hard
+        // bot signal (CloudFront / Akamai 403 "access denied / security review"). Real
+        // Chrome exposes SAB only when crossOriginIsolated, so remove it to match. Only
+        // by true delete — never a getter returning undefined (that leaves it "present
+        // but undefined", which broke Salesforce Aura; Salesforce is skipped above).
+        'try{if(!self.crossOriginIsolated&&typeof SharedArrayBuffer!=="undefined"){delete window.SharedArrayBuffer;}}catch(e){}' +
         'try{if(!window.chrome){window.chrome={runtime:{}};}else if(!window.chrome.runtime){window.chrome.runtime={};}}catch(e){}' +
         'try{if(!navigator.languages||!navigator.languages.length){' +
           'Object.defineProperty(Navigator.prototype,"languages",{get:function(){return ["en-US","en"];},configurable:true});' +
