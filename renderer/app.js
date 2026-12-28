@@ -518,6 +518,19 @@ function createTab(url = HOME_URL, activate = true, opts = {}) {
   view.addEventListener('found-in-page', (e) => {
     if (id === activeId && e.result) updateFindCount(e.result);
   });
+  // --- Diagnostics: surface why a page renders blank (console errors, load
+  //     failures, crashes). Shown in an on-screen panel (Ctrl+Shift+D); hard
+  //     failures auto-open it. See wvDiag() below. ---
+  view.addEventListener('console-message', (e) => {
+    if (e.level >= 2) wvDiag(e.level >= 3 ? 'ERR' : 'WARN',
+      (e.message || '') + (e.sourceId ? ('  @' + String(e.sourceId).split('/').pop() + ':' + e.line) : ''), false);
+  });
+  view.addEventListener('did-fail-load', (e) => {
+    if (e.isMainFrame && e.errorCode !== -3) wvDiag('LOAD-FAIL', e.errorCode + ' ' + (e.errorDescription || '') + '  ' + (e.validatedURL || ''), true);
+  });
+  view.addEventListener('did-finish-load', () => { wvDiag('LOADED', tab.url || '', false); });
+  view.addEventListener('render-process-gone', (e) => { wvDiag('CRASH', (e && e.reason) || 'render-process-gone', true); });
+  view.addEventListener('crashed', () => { wvDiag('CRASH', 'crashed', true); });
   // Clipboard isolation is handled by the webview preload (runs before page
   // scripts), so nothing extra is injected here.
 
@@ -555,6 +568,46 @@ function reportActiveSite() {
     if (window.portal && window.portal.activeSite) window.portal.activeSite(host);
   } catch (_) {}
 }
+
+// --- Embedded-browser diagnostics panel -----------------------------------
+// Captures page console errors / load failures / crashes and shows them in an
+// on-screen box (DevTools are locked). Toggle with Ctrl+Shift+D; hard failures
+// pop it open on their own. Use it to see why a site (e.g. myentergy) is blank.
+let _wvDiagBox = null;
+function wvDiagEnsure() {
+  if (_wvDiagBox) return _wvDiagBox;
+  const box = document.createElement('div');
+  box.id = 'wv-diag';
+  box.style.cssText = 'position:fixed;right:10px;bottom:10px;width:560px;max-width:92vw;max-height:44vh;overflow:auto;z-index:2147483647;background:rgba(10,12,16,.94);color:#d7dde4;font:11px/1.45 ui-monospace,Menlo,Consolas,monospace;padding:0;border-radius:10px;box-shadow:0 10px 34px rgba(0,0,0,.55);display:none';
+  box.innerHTML = '<div style="display:flex;justify-content:space-between;align-items:center;padding:8px 10px;border-bottom:1px solid #222;color:#9aa3af;font-weight:700;position:sticky;top:0;background:inherit"><span>Browser diagnostics — Ctrl+Shift+D</span><span><a id="wv-diag-copy" style="color:#5b9dff;cursor:pointer;margin-right:12px">copy</a><a id="wv-diag-clear" style="color:#9aa3af;cursor:pointer">clear</a></span></div><div id="wv-diag-body" style="padding:8px 10px;white-space:pre-wrap;word-break:break-word"></div>';
+  document.body.appendChild(box);
+  box.querySelector('#wv-diag-clear').addEventListener('click', () => { box.querySelector('#wv-diag-body').textContent = ''; });
+  box.querySelector('#wv-diag-copy').addEventListener('click', () => { try { navigator.clipboard.writeText(box.querySelector('#wv-diag-body').innerText); } catch (_) {} });
+  _wvDiagBox = box;
+  return box;
+}
+function wvDiag(tag, msg, autoShow) {
+  try {
+    const box = wvDiagEnsure();
+    const body = box.querySelector('#wv-diag-body');
+    const color = (tag === 'ERR' || tag === 'LOAD-FAIL' || tag === 'CRASH') ? '#ff6b6b' : tag === 'WARN' ? '#ffd166' : tag === 'LOADED' ? '#5ff0a0' : '#8ab4ff';
+    const esc = (s) => String(s).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+    const line = document.createElement('div');
+    line.style.cssText = 'padding:2px 0;border-top:1px solid #1a1d23';
+    line.innerHTML = '<span style="color:#5f6b7a">' + new Date().toLocaleTimeString() + '</span> <b style="color:' + color + '">' + esc(tag) + '</b> ' + esc(msg);
+    body.appendChild(line);
+    while (body.childNodes.length > 300) body.removeChild(body.firstChild);
+    body.scrollTop = body.scrollHeight;
+    if (autoShow) box.style.display = 'block';
+  } catch (_) {}
+}
+window.addEventListener('keydown', (e) => {
+  if (e.ctrlKey && e.shiftKey && (e.key === 'D' || e.key === 'd')) {
+    e.preventDefault();
+    const box = wvDiagEnsure();
+    box.style.display = box.style.display === 'none' ? 'block' : 'none';
+  }
+});
 
 function activateTab(id) {
   activeId = id;
