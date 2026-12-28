@@ -49,6 +49,15 @@ try {
 // ============================================================
 (() => {
   try {
+    // Strip Node/CommonJS globals that can leak into the page world under
+    // contextIsolation:false. UMD bundles (including Salesforce Aura) detect
+    // `module`/`require`/`process` and take a CommonJS branch meant for Node, which
+    // throws "f is not a function" in a browser and leaves the page blank. These are
+    // never real browser globals, so removing them just restores a clean page world.
+    // (The preload keeps its own lexical `require`, so this doesn't affect us.)
+    ['module', 'exports', 'require', 'process', 'global', 'Buffer', '__dirname', '__filename'].forEach((k) => {
+      try { if (k in window) { try { delete window[k]; } catch (_) { try { window[k] = undefined; } catch (__) {} } } } catch (_) {}
+    });
     const def = (obj, prop, getter) => {
       try { Object.defineProperty(obj, prop, { get: getter, configurable: true }); } catch (_) {}
     };
@@ -85,6 +94,17 @@ try {
     try {
       if (!window.chrome) window.chrome = { runtime: {} };
       else if (!window.chrome.runtime) window.chrome.runtime = {};
+      // Salesforce Experience (Aura) calls the legacy window.chrome.loadTimes() /
+      // csi() timing APIs that real Chrome still exposes. Our minimal stub omitted
+      // them, so Aura's bootstrap hit "f is not a function" and the page stayed
+      // blank. Provide them (and chrome.app) on Salesforce hosts, matching real
+      // Chrome. Scoped to these hosts so other sites keep the lean fingerprint.
+      const _h = (location.hostname || '').toLowerCase();
+      if (/(^|\.)(myentergy\.com|entergy\.com|force\.com|salesforce\.com|salesforce-sites\.com|lightning\.com|forceusercontent\.com|sfdcstatic\.com|site\.com)$/.test(_h)) {
+        if (typeof window.chrome.loadTimes !== 'function') window.chrome.loadTimes = function () { return {}; };
+        if (typeof window.chrome.csi !== 'function') window.chrome.csi = function () { return { onloadT: Date.now(), startE: Date.now(), pageT: 0, tran: 15 }; };
+        if (!window.chrome.app) window.chrome.app = { isInstalled: false, InstallState: { DISABLED: 'disabled', INSTALLED: 'installed', NOT_INSTALLED: 'not_installed' }, RunningState: { CANNOT_RUN: 'cannot_run', READY_TO_RUN: 'ready_to_run', RUNNING: 'running' }, getDetails: function () { return null; }, getIsInstalled: function () { return false; }, runningState: function () { return 'cannot_run'; } };
+      }
     } catch (_) {}
 
     // plugins / mimeTypes / permissions / WebGL / userAgentData are all left NATIVE.

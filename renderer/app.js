@@ -536,11 +536,13 @@ function createTab(url = HOME_URL, activate = true, opts = {}) {
     // hidden (CSS), or is the content inside an iframe?
     try {
       view.executeJavaScript(
-        '(function(){try{var b=document.body;var cs=b?getComputedStyle(b):null;return JSON.stringify({' +
+        '(function(){try{var b=document.body;var cs=b?getComputedStyle(b):null;var ch=window.chrome||{};' +
+        'var leaks=["module","require","process","global","exports","Buffer","__dirname"].filter(function(k){return k in window;});' +
+        'return JSON.stringify({' +
         'title:document.title,bodyKids:b?b.childElementCount:-1,textLen:b?((b.innerText||"").trim().length):-1,' +
-        'htmlLen:(document.documentElement.outerHTML||"").length,frames:window.frames.length,' +
-        'disp:cs?cs.display:"",vis:cs?cs.visibility:"",bg:cs?cs.backgroundColor:"",' +
-        'firstKid:b&&b.firstElementChild?(b.firstElementChild.tagName+"#"+(b.firstElementChild.id||"")+"."+(b.firstElementChild.className||"").toString().slice(0,60)):""' +
+        'frames:window.frames.length,firstKid:b&&b.firstElementChild?(b.firstElementChild.tagName+"#"+(b.firstElementChild.id||"")):"",' +
+        'nodeLeaks:leaks.join(",")||"none",chromeKeys:Object.keys(ch).join(","),loadTimes:typeof ch.loadTimes,csi:typeof ch.csi,chApp:typeof ch.app,' +
+        'aura:typeof window.Aura,sc:typeof structuredClone,at:typeof Array.prototype.at,hasOwn:typeof Object.hasOwn' +
         '});}catch(e){return "probe-err:"+e.message;}})()', false
       ).then((r) => wvDiag('DOM', r, true)).catch((err) => wvDiag('DOM', 'probe failed: ' + err, true));
     } catch (_) {}
