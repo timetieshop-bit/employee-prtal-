@@ -1320,13 +1320,15 @@ app.whenReady().then(async () => {
     // Akamai included) keeps the untouched native fingerprint.
     try {
       const host = new URL(details.url).hostname;
-      // Google needs it (search bot-gate); Salesforce Experience sites (myentergy
-      // and *.force.com / *.salesforce.com / *.lightning.com assets) render blank
-      // for a "Chromium"-only brand, so advertise the real Google Chrome brand there
-      // too — scoped to these hosts, leaving every other site's native fingerprint.
+      // ONLY Google needs the "Google Chrome" brand (its search bot-gate challenges a
+      // Chrome UA whose hints lack that brand). Salesforce was REMOVED here (0.9.178):
+      // injecting "Google Chrome" into the sec-ch-ua HEADER while navigator.userAgentData
+      // (the JS API the page reads) still reported "Chromium" created an identity
+      // mismatch that broke the Aura bootstrap ("f is not a function / bootstrap failed
+      // to merge"). Salesforce now gets the plain, internally-consistent Chromium
+      // identity: CLEAN_UA + native "Chromium" hints + native userAgentData, all aligned.
       const needsChromeBrand =
-        /(^|\.)google(\.[a-z]{2,3}){1,2}$/i.test(host) ||
-        /(^|\.)(myentergy\.com|entergy\.com|force\.com|salesforce\.com|salesforce-sites\.com|lightning\.com|forceusercontent\.com|sfdcstatic\.com|documentforce\.com)$/i.test(host);
+        /(^|\.)google(\.[a-z]{2,3}){1,2}$/i.test(host);
       if (needsChromeBrand) {
         const brands = `"Not/A)Brand";v="8", "Chromium";v="${CH_MAJOR}", "Google Chrome";v="${CH_MAJOR}"`;
         for (const k of Object.keys(h)) {
@@ -1968,11 +1970,6 @@ ipcMain.on('shift:end', (_e, ms) => { currentShiftEndMs = Number(ms) || 0; });
 // context of a proxied site rides the proxy and other sites stay direct (see
 // applyProxy). Debounced; a no-op in 'all' mode and when nothing changed.
 let proxyActiveTimer = null;
-// DEBUG: relay page JS errors from a webview preload to the UI's diagnostics panel.
-ipcMain.on('wv:pageerror', (_e, data) => {
-  try { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('wv:diag', data); } catch (_) {}
-});
-
 ipcMain.on('proxy:active-site', (_e, host) => {
   const h = String(host || '').toLowerCase().replace(/^www\./, '');
   if (h === activeSiteHost) return;
@@ -2095,6 +2092,11 @@ ipcMain.handle('chat:messages', async (_e, { withId, afterId }) => {
 });
 ipcMain.handle('chat:send', async (_e, { to, body }) => {
   try { return await apiCall('chat_send.php', 'POST', { to, body }); }
+  catch (e) { return { ok: false, error: 'network' }; }
+});
+// Admin-only delete-for-everyone. The server enforces admin role + message ownership.
+ipcMain.handle('chat:delete', async (_e, { id }) => {
+  try { return await apiCall('chat_delete.php', 'POST', { id }); }
   catch (e) { return { ok: false, error: 'network' }; }
 });
 // Voice notes. The audio payload is larger than a text message, so give it a

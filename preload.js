@@ -34,7 +34,6 @@ contextBridge.exposeInMainWorld('portal', {
   // Report the foreground tab's host so the main process can proxy a proxied
   // site's whole context (third-party chat/sensor domains included).
   activeSite: (host) => { try { ipcRenderer.send('proxy:active-site', host || ''); } catch (_) {} },
-  onWvDiag: (cb) => { try { ipcRenderer.on('wv:diag', (_e, d) => { try { cb(d); } catch (_) {} }); } catch (_) {} },
   onFindOpen: (cb) => ipcRenderer.on('find:open', () => cb()),
   onFindClose: (cb) => ipcRenderer.on('find:close', () => cb()),
   onDownloadDone: (cb) => ipcRenderer.on('download:done', (_e, info) => cb(info)),
@@ -172,6 +171,7 @@ contextBridge.exposeInMainWorld('portal', {
   chatContacts: () => ipcRenderer.invoke('chat:contacts'),
   chatMessages: (withId, afterId) => ipcRenderer.invoke('chat:messages', { withId, afterId }),
   chatSend: (to, body) => ipcRenderer.invoke('chat:send', { to, body }),
+  chatDelete: (id) => ipcRenderer.invoke('chat:delete', { id }),
   chatVoiceSend: (to, b64, mime, dur) => ipcRenderer.invoke('chat:voiceSend', { to, b64, mime, dur }),
   chatVoiceGet: (id) => ipcRenderer.invoke('chat:voiceGet', { id }),
   chatActivity: (to, state) => ipcRenderer.invoke('chat:activity', { to, state }),

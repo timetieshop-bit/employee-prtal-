@@ -518,39 +518,6 @@ function createTab(url = HOME_URL, activate = true, opts = {}) {
   view.addEventListener('found-in-page', (e) => {
     if (id === activeId && e.result) updateFindCount(e.result);
   });
-  // --- Diagnostics: surface why a page renders blank (console errors, load
-  //     failures, crashes). Shown in an on-screen panel (Ctrl+Shift+D); hard
-  //     failures auto-open it. See wvDiag() below. ---
-  view.addEventListener('console-message', (e) => {
-    // Log ALL levels — a blank SPA may only log at info/warn, and the level numbering
-    // varies by engine version, so don't filter.
-    const lv = ['LOG', 'WARN', 'ERR', 'DBG'][e.level] || ('L' + e.level);
-    wvDiag(lv, (e.message || '') + (e.sourceId ? ('  @' + String(e.sourceId).split('/').pop() + ':' + e.line) : ''), e.level >= 2);
-  });
-  view.addEventListener('did-fail-load', (e) => {
-    if (e.errorCode !== -3) wvDiag('LOAD-FAIL', (e.isMainFrame ? 'main ' : 'frame ') + e.errorCode + ' ' + (e.errorDescription || '') + '  ' + (e.validatedURL || ''), true);
-  });
-  view.addEventListener('did-finish-load', () => {
-    wvDiag('LOADED', tab.url || '', false);
-    // Probe what actually rendered — is the body empty (app didn't bootstrap),
-    // hidden (CSS), or is the content inside an iframe?
-    try {
-      view.executeJavaScript(
-        '(function(){try{var b=document.body;var cs=b?getComputedStyle(b):null;var ch=window.chrome||{};' +
-        'var leaks=["module","require","process","global","exports","Buffer","__dirname"].filter(function(k){return k in window;});' +
-        'return JSON.stringify({' +
-        'title:document.title,bodyKids:b?b.childElementCount:-1,textLen:b?((b.innerText||"").trim().length):-1,' +
-        'frames:window.frames.length,firstKid:b&&b.firstElementChild?(b.firstElementChild.tagName+"#"+(b.firstElementChild.id||"")):"",' +
-        'nodeLeaks:leaks.join(",")||"none",chromeKeys:Object.keys(ch).join(","),loadTimes:typeof ch.loadTimes,csi:typeof ch.csi,chApp:typeof ch.app,' +
-        'aura:typeof window.Aura,sab:(("SharedArrayBuffer" in window)?"in":"absent")+"/"+(typeof window.SharedArrayBuffer),' +
-        'ua:(navigator.userAgent||"").slice(-55),uad:(navigator.userAgentData?navigator.userAgentData.brands.map(function(b){return b.brand+" "+b.version;}).join(" / "):"none"),pristine:(window.__EP_PRISTINE===true),' +
-        'sc:typeof structuredClone,at:typeof Array.prototype.at,hasOwn:typeof Object.hasOwn' +
-        '});}catch(e){return "probe-err:"+e.message;}})()', false
-      ).then((r) => wvDiag('DOM', r, true)).catch((err) => wvDiag('DOM', 'probe failed: ' + err, true));
-    } catch (_) {}
-  });
-  view.addEventListener('render-process-gone', (e) => { wvDiag('CRASH', (e && e.reason) || 'render-process-gone', true); });
-  view.addEventListener('crashed', () => { wvDiag('CRASH', 'crashed', true); });
   // Clipboard isolation is handled by the webview preload (runs before page
   // scripts), so nothing extra is injected here.
 
@@ -588,53 +555,6 @@ function reportActiveSite() {
     if (window.portal && window.portal.activeSite) window.portal.activeSite(host);
   } catch (_) {}
 }
-
-// --- Embedded-browser diagnostics panel -----------------------------------
-// Captures page console errors / load failures / crashes and shows them in an
-// on-screen box (DevTools are locked). Toggle with Ctrl+Shift+D; hard failures
-// pop it open on their own. Use it to see why a site (e.g. myentergy) is blank.
-let _wvDiagBox = null;
-function wvDiagEnsure() {
-  if (_wvDiagBox) return _wvDiagBox;
-  const box = document.createElement('div');
-  box.id = 'wv-diag';
-  box.style.cssText = 'position:fixed;right:10px;bottom:10px;width:560px;max-width:92vw;max-height:44vh;overflow:auto;z-index:2147483647;background:rgba(10,12,16,.94);color:#d7dde4;font:11px/1.45 ui-monospace,Menlo,Consolas,monospace;padding:0;border-radius:10px;box-shadow:0 10px 34px rgba(0,0,0,.55);display:none';
-  box.innerHTML = '<div style="display:flex;justify-content:space-between;align-items:center;padding:8px 10px;border-bottom:1px solid #222;color:#9aa3af;font-weight:700;position:sticky;top:0;background:inherit"><span>Browser diagnostics — Ctrl+Shift+D</span><span><a id="wv-diag-copy" style="color:#5b9dff;cursor:pointer;margin-right:12px">copy</a><a id="wv-diag-clear" style="color:#9aa3af;cursor:pointer">clear</a></span></div><div id="wv-diag-body" style="padding:8px 10px;white-space:pre-wrap;word-break:break-word"></div>';
-  document.body.appendChild(box);
-  box.querySelector('#wv-diag-clear').addEventListener('click', () => { box.querySelector('#wv-diag-body').textContent = ''; });
-  box.querySelector('#wv-diag-copy').addEventListener('click', () => { try { navigator.clipboard.writeText(box.querySelector('#wv-diag-body').innerText); } catch (_) {} });
-  _wvDiagBox = box;
-  return box;
-}
-function wvDiag(tag, msg, autoShow) {
-  try {
-    const box = wvDiagEnsure();
-    const body = box.querySelector('#wv-diag-body');
-    const color = (tag === 'ERR' || tag === 'LOAD-FAIL' || tag === 'CRASH') ? '#ff6b6b' : tag === 'WARN' ? '#ffd166' : tag === 'LOADED' ? '#5ff0a0' : '#8ab4ff';
-    const esc = (s) => String(s).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
-    const line = document.createElement('div');
-    line.style.cssText = 'padding:2px 0;border-top:1px solid #1a1d23';
-    line.innerHTML = '<span style="color:#5f6b7a">' + new Date().toLocaleTimeString() + '</span> <b style="color:' + color + '">' + esc(tag) + '</b> ' + esc(msg);
-    body.appendChild(line);
-    while (body.childNodes.length > 300) body.removeChild(body.firstChild);
-    body.scrollTop = body.scrollHeight;
-    if (autoShow) box.style.display = 'block';
-  } catch (_) {}
-}
-window.addEventListener('keydown', (e) => {
-  if (e.ctrlKey && e.shiftKey && (e.key === 'D' || e.key === 'd')) {
-    e.preventDefault();
-    const box = wvDiagEnsure();
-    box.style.display = box.style.display === 'none' ? 'block' : 'none';
-  }
-});
-// Page-level JS errors / promise rejections / resource failures relayed from the
-// webview preload (these don't always surface as console-message events).
-try {
-  if (window.portal && window.portal.onWvDiag) {
-    window.portal.onWvDiag((d) => wvDiag((d && d.kind) || 'PAGE-ERR', ((d && d.msg) || '') + (d && d.extra ? '  ' + d.extra : ''), true));
-  }
-} catch (_) {}
 
 function activateTab(id) {
   activeId = id;
@@ -2307,7 +2227,29 @@ async function loadConversation(scroll) {
     } else {
       row.innerHTML = `<div class="bubble">${renderBody(m.body)}${metaHtml}</div>`;
     }
+    // Admin-only delete control on the admin's own bubbles (hidden via CSS for
+    // non-admins; the .chat-admin class on the container reveals it on hover).
+    if (m.mine) {
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'msg-del';
+      del.title = 'Delete for everyone';
+      del.setAttribute('aria-label', 'Delete message');
+      del.textContent = '🗑';
+      row.appendChild(del);
+    }
     box.appendChild(row);
+  }
+
+  // Only admins get the delete affordance.
+  box.classList.toggle('chat-admin', myRole === 'admin');
+
+  // Silently drop any bubble an admin deleted-for-everyone (no tombstone shown).
+  if (Array.isArray(res.deleted) && res.deleted.length) {
+    for (const did of res.deleted) {
+      const gone = box.querySelector(`.msg[data-mid="${did}"]`);
+      if (gone) gone.remove();
+    }
   }
 
   applyReadReceipts(res.readUpTo || 0);
@@ -2818,6 +2760,24 @@ function cycleVoiceSpeed(bubble) {
 }
 const chatMsgBox = document.getElementById('chat-messages');
 if (chatMsgBox) {
+  // Admin-only "delete for everyone": removes the admin's own message with no
+  // tombstone. Server enforces admin role + ownership; the deleted id comes back
+  // in the poll's `deleted` list so the recipient's open view drops the bubble too.
+  chatMsgBox.addEventListener('click', async (e) => {
+    const delBtn = e.target.closest('.msg-del');
+    if (!delBtn) return;
+    if (myRole !== 'admin') return;
+    const row = delBtn.closest('.msg');
+    const mid = row && parseInt(row.dataset.mid || '0', 10);
+    if (!mid) return;
+    if (!confirm('Delete this message for everyone?')) return;
+    delBtn.disabled = true;
+    try {
+      const res = await window.portal.chatDelete(mid);
+      if (res && res.ok) { if (row) row.remove(); }
+      else { delBtn.disabled = false; showMsgToast('Not deleted', 'The message could not be deleted.'); }
+    } catch (_) { delBtn.disabled = false; showMsgToast('Not deleted', 'The message could not be deleted.'); }
+  });
   // Play / pause and speed toggle.
   chatMsgBox.addEventListener('click', async (e) => {
     const bubble = e.target.closest('.bubble.voice');

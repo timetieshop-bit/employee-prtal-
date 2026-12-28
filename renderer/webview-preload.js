@@ -15,20 +15,6 @@ try {
   Object.defineProperty(window, '__EMPLOYEE_PORTAL', { value: true, enumerable: false, configurable: true });
 } catch (_) { try { window.__EP_APP = true; window.__EMPLOYEE_PORTAL = true; } catch (__) {} }
 
-// DEBUG BISECTION: on Salesforce-family hosts, skip ALL fidelity/clipboard/autofill
-// shims so the page runs in a pristine browser environment. If myentergy renders
-// with this on, the breakage is one of our shims (and we narrow it); if it STILL
-// fails, the preload is not the cause. The page-error forwarder stays active either
-// way so the diagnostics panel keeps working.
-function epPristine() {
-  try {
-    return /(^|\.)(myentergy\.com|entergy\.com|force\.com|salesforce\.com|salesforce-sites\.com|lightning\.com|forceusercontent\.com|sfdcstatic\.com|site\.com)$/.test((location.hostname || '').toLowerCase());
-  } catch (_) { return false; }
-}
-// Surface the bisection state on window so the diagnostics probe can read it
-// (the function above is module-scoped and not visible to executeJavaScript).
-try { if (epPristine()) Object.defineProperty(window, '__EP_PRISTINE', { value: true, enumerable: false, configurable: true }); } catch (_) {}
-
 // ============================================================
 // SharedArrayBuffer sanity (THE big one that blocked Allstate).
 // The app force-enables SAB app-wide via the 'SharedArrayBuffer' feature switch (its
@@ -41,7 +27,7 @@ try { if (epPristine()) Object.defineProperty(window, '__EP_PRISTINE', { value: 
 // precisely what normal Chrome exposes. Runs FIRST, before any page/sensor script.
 // The app's own renderer (phones) is unaffected — this preload only runs in webviews.
 try {
-  if (!epPristine() && !self.crossOriginIsolated && typeof SharedArrayBuffer !== 'undefined') {
+  if (!self.crossOriginIsolated && typeof SharedArrayBuffer !== 'undefined') {
     // Hide SAB on non-isolated pages so the fingerprint matches normal Chrome
     // (SAB only exists there when crossOriginIsolated). CRITICAL: only by actually
     // REMOVING the property. We must NEVER replace it with a getter that returns
@@ -68,7 +54,6 @@ try {
 // person is browsing — it removes a self-inflicted inconsistency.
 // ============================================================
 (() => {
-  if (epPristine()) return; // bisection: pristine env on Salesforce hosts
   try {
     // Strip Node/CommonJS globals that can leak into the page world under
     // contextIsolation:false. UMD bundles (including Salesforce Aura) detect
@@ -140,32 +125,9 @@ try {
   } catch (_) {}
 })();
 
-// --- DEBUG: forward page JS errors / rejections / resource failures to the
-//     on-screen diagnostics panel so we can see why a page renders blank. ---
 (() => {
   let ipc = null;
   try { ipc = require('electron').ipcRenderer; } catch (_) { ipc = null; }
-  if (!ipc) return;
-  const send = (kind, msg, extra) => { try { ipc.send('wv:pageerror', { kind, msg: String(msg == null ? '' : msg), extra: String(extra || '') }); } catch (_) {} };
-  window.addEventListener('error', (e) => {
-    const tgt = e && e.target;
-    if (tgt && tgt !== window && tgt.tagName) {
-      send('RES-FAIL', (tgt.tagName || '') + ' ' + (tgt.src || tgt.href || '')); // img/script/link failed to load
-    } else {
-      const stk = e && e.error && e.error.stack ? e.error.stack.split('\n').slice(0, 3).join(' | ') : '';
-      send('PAGE-ERR', (e && e.message) || 'error', (e && e.filename ? e.filename.split('/').pop() + ':' + e.lineno : '') + (stk ? '  ' + stk : ''));
-    }
-  }, true);
-  window.addEventListener('unhandledrejection', (e) => {
-    const r = e && e.reason;
-    send('PROMISE-REJECT', (r && (r.message || r)) || 'unhandledrejection', r && r.stack ? r.stack.split('\n').slice(0, 3).join(' | ') : '');
-  });
-})();
-
-(() => {
-  let ipc = null;
-  try { ipc = require('electron').ipcRenderer; } catch (_) { ipc = null; }
-  if (epPristine()) return; // bisection: pristine env on Salesforce hosts
 
   // Google apps (Sheets/Docs) manage copy/paste and cell selection themselves via
   // the page's own clipboard handling. Our capture-phase interceptor was calling

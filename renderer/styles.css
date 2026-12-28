@@ -430,6 +430,20 @@ html, body {
 .msg-tick.seen { color: #5ff0c8; opacity: 1; } /* prominent aqua double-check when seen */
 .bubble.voice .msg-tick { float: none; margin: 0 0 0 1px; align-self: flex-end; }
 
+/* Admin-only "delete for everyone" control on the admin's own bubbles. Hidden for
+   non-admins; the .chat-admin class on the message list reveals it, appearing to the
+   left of the bubble on hover. */
+.msg-del {
+  display: none; align-self: center; order: -1; margin: 0 6px 0 0;
+  border: 0; background: transparent; color: var(--muted); cursor: pointer;
+  font-size: 13px; line-height: 1; padding: 4px; border-radius: 8px;
+  opacity: 0; transition: opacity .12s ease, background .12s ease;
+}
+.chat-admin .msg.mine .msg-del { display: inline-flex; }
+.chat-admin .msg.mine:hover .msg-del { opacity: .7; }
+.msg-del:hover { background: rgba(0,0,0,.08); color: #e5484d; opacity: 1 !important; }
+.msg-del:disabled { opacity: .4 !important; cursor: default; }
+
 .chat-input { display: flex; align-items: flex-end; gap: 8px; padding: 12px; border-top: 1px solid var(--border); }
 .chat-input input, .chat-input textarea {
   flex: 1; padding: 11px 14px; background: var(--bg); border: 1px solid transparent;

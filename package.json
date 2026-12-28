@@ -1,6 +1,6 @@
 {
   "name": "employee-portal",
-  "version": "0.9.177",
+  "version": "0.9.179",
   "description": "Employee portal - step 1: proxy, embedded browser, auth, shift timer",
   "main": "main.js",
   "scripts": {
