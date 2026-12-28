@@ -48,10 +48,31 @@ try {
           'Object.defineProperty(Navigator.prototype,"languages",{get:function(){return ["en-US","en"];},configurable:true});' +
         '}}catch(e){}' +
       '})();';
-    const s = document.createElement('script');
-    s.textContent = code;
-    (document.documentElement || document.head || document).appendChild(s);
-    s.remove();
+    // Inject into the page's main world. At document-start documentElement may not
+    // exist yet, and appending a <script> to the bare `document` fails — so none of the
+    // fidelity would reach the page (every site then flags). Inject the instant <html>
+    // appears (before the page's own scripts) and retry until it lands exactly once.
+    let done = false;
+    const inject = () => {
+      if (done) return true;
+      const parent = document.documentElement || document.head || document.body;
+      if (!parent) return false;
+      try {
+        const s = document.createElement('script');
+        s.textContent = code;
+        parent.appendChild(s);
+        s.remove();
+        done = true;
+        return true;
+      } catch (_) { return false; }
+    };
+    if (!inject()) {
+      try {
+        const obs = new MutationObserver(() => { if (inject()) obs.disconnect(); });
+        obs.observe(document, { childList: true, subtree: true });
+      } catch (_) {}
+      try { document.addEventListener('readystatechange', inject, true); } catch (_) {}
+    }
   } catch (_) {}
 })();
 
