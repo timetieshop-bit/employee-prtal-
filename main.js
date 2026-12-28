@@ -388,6 +388,23 @@ function hostMatchesList(host, sites) {
     host === d || (host.length > d.length && host.slice(-d.length - 1) === '.' + d));
 }
 
+// Search engines always ride the REAL connection, in every proxy mode: the shared
+// proxy IP trips their "unusual traffic" bot-gate (the CAPTCHA you hit when
+// searching), and plain searching shouldn't burn the proxy. Opening an actual site
+// from a result still applies the proxy (that navigation changes the foreground host).
+const SEARCH_HOSTS = [
+  'google.', 'bing.com', 'duckduckgo.com', 'yahoo.com', 'search.yahoo.com',
+  'yandex.', 'ecosia.org', 'search.brave.com', 'startpage.com', 'baidu.com',
+];
+function isSearchHost(host) {
+  host = String(host || '').toLowerCase().replace(/^www\./, '');
+  if (!host) return false;
+  if (/(^|\.)google(\.[a-z]{2,3}){1,2}$/i.test(host)) return true; // google.com, google.co.uk, …
+  if (/(^|\.)yandex\.[a-z]{2,3}$/i.test(host)) return true;
+  return SEARCH_HOSTS.some((d) => d.endsWith('.') ? host.startsWith(d) || host.indexOf('.' + d) >= 0
+    : (host === d || host.endsWith('.' + d)));
+}
+
 // Three proxy modes (admin-controlled):
 //   all        — everything goes through the proxy (original behaviour)
 //   allowlist  — ONLY the listed sites go through the proxy; everything else direct
@@ -403,6 +420,15 @@ async function applyProxy(proxy) {
   const mode = currentFeatures.proxyMode || 'all';
   const sites = cleanProxyDomains(currentFeatures.proxySites);
   const proxyRules = `${proxy.host}:${proxy.port}`;
+
+  // When the FOREGROUND tab is a search engine, the whole session goes DIRECT —
+  // in every mode (including "all"). Searching uses the real IP (no CAPTCHA); the
+  // moment the agent opens a real site from a result, the foreground host changes
+  // and the proxy re-applies per the mode below.
+  if (isSearchHost(activeSiteHost)) {
+    await workSession.setProxy({ proxyRules: 'direct://' });
+    return;
+  }
 
   // Context-aware routing: when the FOREGROUND tab is on a site that must be
   // proxied (allowlisted in allowlist mode, or not-blocklisted in blocklist mode),
@@ -1294,7 +1320,14 @@ app.whenReady().then(async () => {
     // Akamai included) keeps the untouched native fingerprint.
     try {
       const host = new URL(details.url).hostname;
-      if (/(^|\.)google(\.[a-z]{2,3}){1,2}$/i.test(host)) {
+      // Google needs it (search bot-gate); Salesforce Experience sites (myentergy
+      // and *.force.com / *.salesforce.com / *.lightning.com assets) render blank
+      // for a "Chromium"-only brand, so advertise the real Google Chrome brand there
+      // too — scoped to these hosts, leaving every other site's native fingerprint.
+      const needsChromeBrand =
+        /(^|\.)google(\.[a-z]{2,3}){1,2}$/i.test(host) ||
+        /(^|\.)(myentergy\.com|entergy\.com|force\.com|salesforce\.com|salesforce-sites\.com|lightning\.com|forceusercontent\.com|sfdcstatic\.com|documentforce\.com)$/i.test(host);
+      if (needsChromeBrand) {
         const brands = `"Not/A)Brand";v="8", "Chromium";v="${CH_MAJOR}", "Google Chrome";v="${CH_MAJOR}"`;
         for (const k of Object.keys(h)) {
           const lk = k.toLowerCase();
@@ -1939,8 +1972,8 @@ ipcMain.on('proxy:active-site', (_e, host) => {
   const h = String(host || '').toLowerCase().replace(/^www\./, '');
   if (h === activeSiteHost) return;
   activeSiteHost = h;
-  const mode = currentFeatures.proxyMode || 'all';
-  if (mode !== 'allowlist' && mode !== 'blocklist') return;
+  // Re-apply on every foreground change, in ALL modes — now that search engines go
+  // direct even in "all" mode, switching to/from a search page must re-evaluate.
   clearTimeout(proxyActiveTimer);
   proxyActiveTimer = setTimeout(() => {
     const proxyOn = currentFeatures.proxyEnabled !== false;
