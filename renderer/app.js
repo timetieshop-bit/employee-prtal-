@@ -543,6 +543,7 @@ function createTab(url = HOME_URL, activate = true, opts = {}) {
         'frames:window.frames.length,firstKid:b&&b.firstElementChild?(b.firstElementChild.tagName+"#"+(b.firstElementChild.id||"")):"",' +
         'nodeLeaks:leaks.join(",")||"none",chromeKeys:Object.keys(ch).join(","),loadTimes:typeof ch.loadTimes,csi:typeof ch.csi,chApp:typeof ch.app,' +
         'aura:typeof window.Aura,sab:(("SharedArrayBuffer" in window)?"in":"absent")+"/"+(typeof window.SharedArrayBuffer),' +
+        'ua:(navigator.userAgent||"").slice(-55),uad:(navigator.userAgentData?navigator.userAgentData.brands.map(function(b){return b.brand+" "+b.version;}).join(" / "):"none"),pristine:(window.__EP_PRISTINE===true),' +
         'sc:typeof structuredClone,at:typeof Array.prototype.at,hasOwn:typeof Object.hasOwn' +
         '});}catch(e){return "probe-err:"+e.message;}})()', false
       ).then((r) => wvDiag('DOM', r, true)).catch((err) => wvDiag('DOM', 'probe failed: ' + err, true));
