@@ -15,36 +15,50 @@ function activeIface() {
   return { name: '', ip: '', mac: '' };
 }
 
-async function measureDownload(bytes, timeoutMs) {
+// Download over several parallel connections (like speed.cloudflare.com) so a
+// fast link is actually saturated — a single stream under-reads by ~half because
+// of TCP slow-start and no parallelism.
+async function measureDownload(perBytes, streams, timeoutMs) {
   const ctl = new AbortController();
   const t = setTimeout(() => { try { ctl.abort(); } catch (_) {} }, timeoutMs);
-  try {
-    const res = await fetch(`https://speed.cloudflare.com/__down?bytes=${bytes}`, { signal: ctl.signal, cache: 'no-store' });
+  let total = 0, first = 0;
+  const one = async () => {
+    const res = await fetch(`https://speed.cloudflare.com/__down?bytes=${perBytes}`, { signal: ctl.signal, cache: 'no-store' });
     const reader = res.body.getReader();
-    let total = 0, first = 0;
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
       if (!first) first = Date.now();
       total += value.length;
     }
-    const secs = (Date.now() - (first || Date.now())) / 1000;
+  };
+  try {
+    const wall = Date.now();
+    await Promise.all(Array.from({ length: streams }, one));
+    const secs = (Date.now() - (first || wall)) / 1000;
+    return { mbps: secs > 0 ? +(((total * 8) / secs) / 1e6).toFixed(2) : 0, bytes: total };
+  } catch (_) {
+    const secs = (Date.now() - (first || Date.now())) / 1000; // aborted/timeout → report what landed
     return { mbps: secs > 0 ? +(((total * 8) / secs) / 1e6).toFixed(2) : 0, bytes: total };
   } finally { clearTimeout(t); }
 }
 
-async function measureUpload(bytes, timeoutMs) {
+async function measureUpload(perBytes, streams, timeoutMs) {
   const ctl = new AbortController();
   const t = setTimeout(() => { try { ctl.abort(); } catch (_) {} }, timeoutMs);
+  const start = Date.now();
+  const one = () => fetch('https://speed.cloudflare.com/__up', {
+    method: 'POST', body: Buffer.alloc(perBytes), signal: ctl.signal,
+    headers: { 'Content-Type': 'application/octet-stream' },
+  });
+  const total = perBytes * streams;
   try {
-    const body = Buffer.alloc(bytes);
-    const start = Date.now();
-    await fetch('https://speed.cloudflare.com/__up', {
-      method: 'POST', body, signal: ctl.signal,
-      headers: { 'Content-Type': 'application/octet-stream' },
-    });
+    await Promise.all(Array.from({ length: streams }, one));
     const secs = (Date.now() - start) / 1000;
-    return { mbps: secs > 0 ? +(((bytes * 8) / secs) / 1e6).toFixed(2) : 0, bytes };
+    return { mbps: secs > 0 ? +(((total * 8) / secs) / 1e6).toFixed(2) : 0, bytes: total };
+  } catch (_) {
+    const secs = (Date.now() - start) / 1000;
+    return { mbps: secs > 0 ? +(((total * 8) / secs) / 1e6).toFixed(2) : 0, bytes: total };
   } finally { clearTimeout(t); }
 }
 
@@ -89,7 +103,8 @@ function measureUdp(host, port, count, gapMs, tailMs) {
       i++;
       setTimeout(sendOne, gapMs);
     };
-    sendOne();
+    // Bind an ephemeral local port first so replies are reliably delivered, then send.
+    try { sock.bind(0, () => sendOne()); } catch (_) { sendOne(); }
   });
 }
 
@@ -104,8 +119,10 @@ async function runSpeedTest(opts) {
     latency_ms: null, jitter_ms: null, loss_pct: null,
   };
   let down = null, up = null;
-  try { down = await measureDownload(10000000, 30000); out.download_mbps = down.mbps; } catch (_) {}
-  try { up = await measureUpload(5000000, 30000); out.upload_mbps = up.mbps; } catch (_) {}
+  // 4 parallel streams, ~15 MB each (≈60 MB) down / ~10 MB each (≈40 MB) up — saturates
+  // the link to read true throughput, time-capped so slow links still finish.
+  try { down = await measureDownload(15000000, 4, 25000); out.download_mbps = down.mbps; } catch (_) {}
+  try { up = await measureUpload(10000000, 4, 25000); out.upload_mbps = up.mbps; } catch (_) {}
   let udp = { latency: null, jitter: null, loss: null, min: null, max: null, sent: 0, recv: 0 };
   if (udpHost) { try { udp = await measureUdp(udpHost, udpPort, 30, 25, 1500); } catch (_) {} }
   out.latency_ms = udp.latency; out.jitter_ms = udp.jitter; out.loss_pct = udp.loss;
