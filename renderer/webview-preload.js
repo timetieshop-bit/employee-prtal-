@@ -28,11 +28,17 @@ try {
 // The app's own renderer (phones) is unaffected — this preload only runs in webviews.
 try {
   if (!self.crossOriginIsolated && typeof SharedArrayBuffer !== 'undefined') {
-    let gone = false;
-    try { gone = delete window.SharedArrayBuffer; } catch (_) {}
-    if (!gone || typeof window.SharedArrayBuffer !== 'undefined') {
-      try { Object.defineProperty(window, 'SharedArrayBuffer', { get: () => undefined, configurable: true }); } catch (_) {}
-    }
+    // Hide SAB on non-isolated pages so the fingerprint matches normal Chrome
+    // (SAB only exists there when crossOriginIsolated). CRITICAL: only by actually
+    // REMOVING the property. We must NEVER replace it with a getter that returns
+    // undefined — that leaves ('SharedArrayBuffer' in window) === true while the
+    // value is undefined, an impossible state real Chrome never shows. Sites that
+    // feature-detect via `in` then use the value as a constructor break on it:
+    // Salesforce Aura did exactly this (`new window.SharedArrayBuffer()`), throwing
+    // "f is not a function" and rendering a blank page. If the property can't be
+    // deleted on this engine, LEAVE IT NATIVE — a working page beats a perfect
+    // fingerprint, and a real (callable) constructor keeps those sites working.
+    try { delete window.SharedArrayBuffer; } catch (_) {}
   }
 } catch (_) {}
 
