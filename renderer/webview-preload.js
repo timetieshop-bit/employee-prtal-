@@ -43,170 +43,34 @@ try {
 } catch (_) {}
 
 // ============================================================
-// Post-132 built-in polyfills (Salesforce Aura only).
-// Salesforce's current Aura/Experience bundle is built for a newer Chromium than this
-// engine ships (Chromium 132) and calls JS built-ins added after 132. On the older
-// engine those are undefined, so Aura's context-merge throws "f is not a function"
-// and the page stays blank. We can't change the engine here, so — ONLY on Salesforce
-// hosts, and ONLY when the native is missing — we install spec-shaped polyfills before
-// the page's scripts run. Scoped to the embedded browser; no effect on other sites or
-// the app's own renderer (the phones).
-try {
-  if (/(^|\.)(myentergy\.com|entergy\.com|force\.com|salesforce\.com|salesforce-sites\.com|lightning\.com|forceusercontent\.com|sfdcstatic\.com|site\.com)$/i.test((location.hostname || '').toLowerCase())) {
-    const def = (obj, name, value) => {
-      try { if (obj && typeof obj[name] !== 'function') Object.defineProperty(obj, name, { value, configurable: true, writable: true }); } catch (_) {}
-    };
-    // Promise.try (Chrome 134), Promise.withResolvers (119)
-    if (typeof Promise !== 'undefined') {
-      def(Promise, 'try', function (fn) {
-        const args = Array.prototype.slice.call(arguments, 1);
-        return new Promise(function (resolve) { resolve(fn.apply(undefined, args)); });
-      });
-      def(Promise, 'withResolvers', function () {
-        let resolve, reject;
-        const promise = new Promise(function (res, rej) { resolve = res; reject = rej; });
-        return { promise, resolve, reject };
-      });
-    }
-    // Error.isError (Chrome 134)
-    def(Error, 'isError', function (v) {
-      return v instanceof Error || Object.prototype.toString.call(v) === '[object Error]';
-    });
-    // RegExp.escape (Chrome 136)
-    def(RegExp, 'escape', function (s) {
-      s = String(s);
-      s = s.replace(/[\^$\\.*+?()[\]{}|\/]/g, '\\$&');
-      return s.replace(/^[0-9a-zA-Z]/, function (c) { return '\\x' + c.charCodeAt(0).toString(16).padStart(2, '0'); });
-    });
-    // Array.fromAsync (Chrome 121)
-    def(Array, 'fromAsync', async function (items, mapFn, thisArg) {
-      const out = [];
-      let i = 0;
-      if (items && typeof items[Symbol.asyncIterator] === 'function') {
-        for await (const v of items) out.push(mapFn ? await mapFn.call(thisArg, v, i++) : v);
-      } else {
-        for (const v of Array.from(items)) out.push(mapFn ? await mapFn.call(thisArg, v, i++) : v);
-      }
-      return out;
-    });
-    // Uint8Array base64 / hex (Chrome 137-140): static fromBase64/fromHex + prototype toBase64/toHex
-    if (typeof Uint8Array !== 'undefined') {
-      def(Uint8Array, 'fromBase64', function (str, opts) {
-        opts = opts || {};
-        let s = String(str).replace(/\s+/g, '');
-        if (opts.alphabet === 'base64url') s = s.replace(/-/g, '+').replace(/_/g, '/');
-        const bin = atob(s);
-        const out = new Uint8Array(bin.length);
-        for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-        return out;
-      });
-      def(Uint8Array, 'fromHex', function (str) {
-        const s = String(str);
-        const out = new Uint8Array(s.length >> 1);
-        for (let i = 0; i < out.length; i++) out[i] = parseInt(s.substr(i * 2, 2), 16);
-        return out;
-      });
-      def(Uint8Array.prototype, 'toBase64', function (opts) {
-        opts = opts || {};
-        let bin = '';
-        for (let i = 0; i < this.length; i++) bin += String.fromCharCode(this[i]);
-        let b64 = btoa(bin);
-        if (opts.alphabet === 'base64url') b64 = b64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-        return b64;
-      });
-      def(Uint8Array.prototype, 'toHex', function () {
-        let s = '';
-        for (let i = 0; i < this.length; i++) s += this[i].toString(16).padStart(2, '0');
-        return s;
-      });
-    }
-    // Atomics.pause (Chrome 136) — a scheduling hint; a no-op is spec-safe.
-    if (typeof Atomics !== 'undefined') def(Atomics, 'pause', function () {});
-    // Math.sumPrecise (Chrome 137)
-    def(Math, 'sumPrecise', function (iter) { let s = 0; for (const x of iter) s += x; return s; });
-  }
-} catch (_) {}
-
-// ============================================================
-// Browser-fidelity normalization
-// The embedded browser is driven by a human agent, but Electron leaks a few JS
-// signals (Electron brands in navigator.userAgentData, no window.chrome, empty
-// plugins, a software-WebGL vendor) that, combined with the Chrome UA we send,
-// read as "automated client" and trip false "confirm you're not a bot" walls on
-// ordinary sites. These shims present the Chromium consistently as the ordinary
-// Chrome it is built on. They run in the page's own world (contextIsolation is
-// off for the webview) before the page's scripts. Nothing here hides that a real
-// person is browsing — it removes a self-inflicted inconsistency.
+// Browser-fidelity normalization (injected into the page's MAIN world)
+// The webview now runs with STANDARD contextIsolation (so Salesforce Lightning boots),
+// so this isolated-world preload can't touch the page's own window/navigator directly.
+// Electron omits window.chrome and can leave navigator.languages empty, which — with
+// the Chrome UA we send — reads as an automated client and can trip false "confirm
+// you're not a bot" walls (e.g. Google search). We restore just those two, by injecting
+// a tiny document-start <script> that runs in the page's own world before its scripts.
+// SKIPPED entirely on Salesforce/Aura hosts, which must keep a pristine realm.
+// navigator.webdriver stays native-false via --disable-blink-features=AutomationControlled
+// (main.js); userAgentData / plugins / WebGL are left native (honest beats a detected lie).
 // ============================================================
 (() => {
   try {
-    // Strip Node/CommonJS globals that can leak into the page world under
-    // contextIsolation:false. UMD bundles (including Salesforce Aura) detect
-    // `module`/`require`/`process` and take a CommonJS branch meant for Node, which
-    // throws "f is not a function" in a browser and leaves the page blank. These are
-    // never real browser globals, so removing them just restores a clean page world.
-    // (The preload keeps its own lexical `require`, so this doesn't affect us.)
-    ['module', 'exports', 'require', 'process', 'global', 'Buffer', '__dirname', '__filename'].forEach((k) => {
-      try { if (k in window) { try { delete window[k]; } catch (_) { try { window[k] = undefined; } catch (__) {} } } } catch (_) {}
-    });
-    const def = (obj, prop, getter) => {
-      try { Object.defineProperty(obj, prop, { get: getter, configurable: true }); } catch (_) {}
-    };
-    // Install navigator signals on Navigator.prototype ONLY — exactly where real
-    // Chrome keeps them. Defining them as OWN properties of the navigator instance
-    // (an earlier attempt) is itself a bot tell: real Chrome has no own 'webdriver'
-    // on the instance, so an instance copy makes navigator.hasOwnProperty('webdriver')
-    // true and flips the intoli "WebDriver" test to "present (failed)". Prototype
-    // placement matches a genuine browser and passes.
-    const defNav = (prop, getter) => { def(Navigator.prototype, prop, getter); };
-    const ua = navigator.userAgent || '';
-    const m = ua.match(/Chrome\/(\d+)\.(\d+)\.(\d+)\.(\d+)/);
-    const major = (m && m[1]) || (ua.match(/Chrome\/(\d+)/) || [])[1] || '126';
-    const fullVer = m ? `${m[1]}.${m[2]}.${m[3]}.${m[4]}` : `${major}.0.0.0`;
-
-    // navigator.webdriver is left to the --disable-blink-features=AutomationControlled
-    // switch (main.js), which makes it NATIVE false — no JS getter for a lie-detector
-    // (CreepJS / reCAPTCHA) to flag.
-
-    // 2) navigator.userAgentData is intentionally NOT overridden. Electron's NATIVE
-    //    userAgentData already reports clean "Chromium" brands (no "Electron"), and
-    //    it is identical in the main frame AND in Web/Service Workers. A JS override
-    //    runs ONLY in the main frame, so forcing an "Edge" brand here made the main
-    //    thread say "Microsoft Edge" while workers still said "Chromium" — a
-    //    main-vs-worker contradiction that reCAPTCHA flags. Leaving it native keeps
-    //    every context consistent (which is the whole point).
-
-    // navigator.languages present
-    if (!navigator.languages || !navigator.languages.length) defNav('languages', () => ['en-US', 'en']);
-
-    // window.chrome: Electron omits it; add ONLY the minimal `runtime` object a
-    // normal Chrome page exposes. We no longer fabricate csi / loadTimes / app —
-    // those hand-written functions are non-native and get flagged as lies.
-    try {
-      if (!window.chrome) window.chrome = { runtime: {} };
-      else if (!window.chrome.runtime) window.chrome.runtime = {};
-      // Salesforce Experience (Aura) calls the legacy window.chrome.loadTimes() /
-      // csi() timing APIs that real Chrome still exposes. Our minimal stub omitted
-      // them, so Aura's bootstrap hit "f is not a function" and the page stayed
-      // blank. Provide them (and chrome.app) on Salesforce hosts, matching real
-      // Chrome. Scoped to these hosts so other sites keep the lean fingerprint.
-      const _h = (location.hostname || '').toLowerCase();
-      if (/(^|\.)(myentergy\.com|entergy\.com|force\.com|salesforce\.com|salesforce-sites\.com|lightning\.com|forceusercontent\.com|sfdcstatic\.com|site\.com)$/.test(_h)) {
-        if (typeof window.chrome.loadTimes !== 'function') window.chrome.loadTimes = function () { return {}; };
-        if (typeof window.chrome.csi !== 'function') window.chrome.csi = function () { return { onloadT: Date.now(), startE: Date.now(), pageT: 0, tran: 15 }; };
-        if (!window.chrome.app) window.chrome.app = { isInstalled: false, InstallState: { DISABLED: 'disabled', INSTALLED: 'installed', NOT_INSTALLED: 'not_installed' }, RunningState: { CANNOT_RUN: 'cannot_run', READY_TO_RUN: 'ready_to_run', RUNNING: 'running' }, getDetails: function () { return null; }, getIsInstalled: function () { return false; }, runningState: function () { return 'cannot_run'; } };
-      }
-    } catch (_) {}
-
-    // plugins / mimeTypes / permissions / WebGL / userAgentData are all left NATIVE.
-    // Electron already exposes a real PDF-viewer PluginArray, a genuine ANGLE/Intel
-    // WebGL string (these machines have a real GPU), native permissions.query and
-    // clean "Chromium" userAgentData. The previous JS overrides replaced each with a
-    // non-native getter/function or a plain Array, which a lie-detector (CreepJS /
-    // reCAPTCHA) catches and PENALISES — e.g. CreepJS reported the fake plugins as
-    // "blocked". Honest native values score better than detected lies, and Allstate
-    // is held by the proxy now, not by these shims.
-
+    const host = (location.hostname || '').toLowerCase();
+    // Keep Salesforce Lightning realms completely untouched (this is the host set that
+    // only boots in a clean, unmodified JS realm).
+    if (/(^|\.)(myentergy\.com|entergy\.com|force\.com|salesforce\.com|salesforce-sites\.com|lightning\.com|forceusercontent\.com|sfdcstatic\.com|site\.com)$/i.test(host)) return;
+    const code =
+      '(function(){' +
+        'try{if(!window.chrome){window.chrome={runtime:{}};}else if(!window.chrome.runtime){window.chrome.runtime={};}}catch(e){}' +
+        'try{if(!navigator.languages||!navigator.languages.length){' +
+          'Object.defineProperty(Navigator.prototype,"languages",{get:function(){return ["en-US","en"];},configurable:true});' +
+        '}}catch(e){}' +
+      '})();';
+    const s = document.createElement('script');
+    s.textContent = code;
+    (document.documentElement || document.head || document).appendChild(s);
+    s.remove();
   } catch (_) {}
 })();
 

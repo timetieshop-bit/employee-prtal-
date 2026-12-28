@@ -562,7 +562,7 @@ function lockWebContents(wc) {
         webPreferences: {
           partition: 'persist:work',   // same proxied session + permissions
           preload: WEBVIEW_PRELOAD,
-          contextIsolation: true, nodeIntegration: false, sandbox: false, // DIAGNOSTIC 0.9.182 (match webview)
+          contextIsolation: true, nodeIntegration: false, sandbox: false, // standard isolated realm (matches webview; Aura needs it)
           devTools: false,
         },
       },
@@ -678,13 +678,14 @@ function createWindow() {
   // clipboard-lock preload before it loads anything.
   mainWindow.webContents.on('will-attach-webview', (_e, webPreferences) => {
     webPreferences.preload = WEBVIEW_PRELOAD;
-    // DIAGNOSTIC 0.9.182: contextIsolation was turned OFF so the preload could run its
-    // fidelity shims in the page's own world. That loosens the JS realm, and Salesforce
-    // Lightning's security is very sensitive to the realm — a prime suspect for the
-    // myentergy blank page. This build flips it back to the STANDARD isolated realm to
-    // test that. (With isolation on, the fidelity shims and the input-value clipboard
-    // guard won't reach the page, but the ipc-based clipboard still works, and pages
-    // load in a vanilla Chrome-like realm.) Webview-only — the phones are untouched.
+    // contextIsolation MUST stay ON. It was briefly turned OFF so the preload could run
+    // its fidelity shims in each page's own world, but that loosens the JS realm and
+    // Salesforce Lightning (Aura) refuses to boot in a modified realm — the myentergy
+    // "blank page" was exactly that. With isolation ON, pages get a standard Chrome-like
+    // realm; the clipboard isolation and autofill still work from the isolated world
+    // (they use DOM events + ipc), and the few fidelity shims we still need are injected
+    // into the page's main world by the preload (see webview-preload.js), skipping
+    // Salesforce. nodeIntegration stays OFF; the page can't reach require/ipc.
     webPreferences.contextIsolation = true;
     webPreferences.nodeIntegration = false;
     webPreferences.nodeIntegrationInSubFrames = false;
