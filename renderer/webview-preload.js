@@ -17,20 +17,15 @@ try {
 
 // ============================================================
 // Browser-fidelity normalization (runs DIRECTLY in the page's main world)
-// Per-tab realm: Salesforce/Aura tabs run with contextIsolation ON (standard realm, so
-// Aura boots) and this preload leaves them UNTOUCHED. Every other tab runs with
-// contextIsolation OFF, so this preload shares the page's own world and applies the
-// fidelity DIRECTLY — reliable and CSP-immune, exactly as it did before the Salesforce
-// work, which is why bot walls (CloudFront / Akamai) never flagged the browser then.
+// The webview runs with contextIsolation OFF, so this preload shares the page's own
+// world and applies the fidelity DIRECTLY before the page's scripts — reliable and
+// CSP-immune. This is the long-stable configuration in which bot walls (CloudFront /
+// Akamai) never flagged the browser.
 // navigator.webdriver stays native-false via --disable-blink-features=AutomationControlled
 // (main.js); userAgentData / plugins / WebGL are left native (honest beats a detected lie).
 // ============================================================
 (() => {
   try {
-    const host = (location.hostname || '').toLowerCase();
-    // Salesforce tabs are isolated (handled by contextIsolation); leave them pristine.
-    if (/(^|\.)(myentergy\.com|entergy\.com|force\.com|salesforce\.com|salesforce-sites\.com|lightning\.com|forceusercontent\.com|sfdcstatic\.com|site\.com)$/i.test(host)) return;
-
     // 1) Strip Node/CommonJS globals that Electron leaks into the main world under
     //    contextIsolation:false — bot detectors treat process/require/Buffer as a hard
     //    automation signal. (The preload keeps its own lexical require, so this is safe.)

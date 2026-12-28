@@ -676,20 +676,13 @@ function createWindow() {
 
   // Force the right settings onto the embedded browser and inject the
   // clipboard-lock preload before it loads anything.
-  mainWindow.webContents.on('will-attach-webview', (_e, webPreferences, params) => {
+  mainWindow.webContents.on('will-attach-webview', (_e, webPreferences) => {
     webPreferences.preload = WEBVIEW_PRELOAD;
-    // contextIsolation is chosen PER TAB by the renderer via the webview's
-    // `webpreferences` attribute (see createTab in app.js):
-    //   • ON  for Salesforce/Aura tabs — Lightning refuses to boot in a modified JS
-    //     realm, so those tabs get a standard isolated realm and the preload leaves
-    //     the page untouched.
-    //   • OFF for every other tab — the preload then shares the page's own world and
-    //     applies its fidelity shims DIRECTLY (reliable, CSP-immune), which is what
-    //     kept bot walls (CloudFront/Akamai) from flagging the browser before.
-    // Parse the attribute string ourselves so the result doesn't depend on Electron's
-    // boolean coercion; default OFF (the common case) when it's absent.
-    const _wp = String((params && params.webpreferences) || '');
-    webPreferences.contextIsolation = /contextisolation\s*=\s*(1|true|yes|on)\b/i.test(_wp);
+    // contextIsolation is OFF for the embedded browser so the preload can apply its
+    // browser-fidelity shims (SharedArrayBuffer hide, window.chrome, languages) directly
+    // in each page's own world before the page's scripts — reliable and CSP-immune, and
+    // the long-stable config where bot walls never flagged us. nodeIntegration stays OFF.
+    webPreferences.contextIsolation = false;
     webPreferences.nodeIntegration = false;
     webPreferences.nodeIntegrationInSubFrames = false;
     webPreferences.sandbox = false; // so the preload can use ipcRenderer for the internal clipboard
