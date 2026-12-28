@@ -562,7 +562,7 @@ function lockWebContents(wc) {
         webPreferences: {
           partition: 'persist:work',   // same proxied session + permissions
           preload: WEBVIEW_PRELOAD,
-          contextIsolation: false, nodeIntegration: false, sandbox: false,
+          contextIsolation: true, nodeIntegration: false, sandbox: false, // DIAGNOSTIC 0.9.182 (match webview)
           devTools: false,
         },
       },
@@ -678,13 +678,14 @@ function createWindow() {
   // clipboard-lock preload before it loads anything.
   mainWindow.webContents.on('will-attach-webview', (_e, webPreferences) => {
     webPreferences.preload = WEBVIEW_PRELOAD;
-    // contextIsolation is OFF for the embedded browser so the preload can run its
-    // browser-fidelity shims (userAgentData, window.chrome, plugins, WebGL) in the
-    // page's own world before the page's scripts — otherwise a Chrome UA with
-    // Electron JS signals reads as a bot. nodeIntegration stays OFF (pages get no
-    // Node), and the preload keeps its internals private, so the page can't reach
-    // require/ipc.
-    webPreferences.contextIsolation = false;
+    // DIAGNOSTIC 0.9.182: contextIsolation was turned OFF so the preload could run its
+    // fidelity shims in the page's own world. That loosens the JS realm, and Salesforce
+    // Lightning's security is very sensitive to the realm — a prime suspect for the
+    // myentergy blank page. This build flips it back to the STANDARD isolated realm to
+    // test that. (With isolation on, the fidelity shims and the input-value clipboard
+    // guard won't reach the page, but the ipc-based clipboard still works, and pages
+    // load in a vanilla Chrome-like realm.) Webview-only — the phones are untouched.
+    webPreferences.contextIsolation = true;
     webPreferences.nodeIntegration = false;
     webPreferences.nodeIntegrationInSubFrames = false;
     webPreferences.sandbox = false; // so the preload can use ipcRenderer for the internal clipboard
