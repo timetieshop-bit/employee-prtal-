@@ -434,15 +434,26 @@ html, body {
    non-admins; the .chat-admin class on the message list reveals it, appearing to the
    left of the bubble on hover. */
 .msg-del {
-  display: none; align-self: center; order: -1; margin: 0 6px 0 0;
+  display: none; align-items: center; justify-content: center; align-self: center;
+  order: -1; margin: 0 6px 0 0; width: 28px; height: 28px;
   border: 0; background: transparent; color: var(--muted); cursor: pointer;
-  font-size: 13px; line-height: 1; padding: 4px; border-radius: 8px;
-  opacity: 0; transition: opacity .12s ease, background .12s ease;
+  line-height: 0; padding: 0; border-radius: 8px;
+  opacity: 0; transition: opacity .12s ease, background .12s ease, color .12s ease;
 }
+.msg-del svg { display: block; }
 .chat-admin .msg.mine .msg-del { display: inline-flex; }
-.chat-admin .msg.mine:hover .msg-del { opacity: .7; }
-.msg-del:hover { background: rgba(0,0,0,.08); color: #e5484d; opacity: 1 !important; }
+.chat-admin .msg.mine:hover .msg-del { opacity: .85; }
+.msg-del:hover { background: rgba(229,72,77,.12); color: #e5484d; opacity: 1 !important; }
 .msg-del:disabled { opacity: .4 !important; cursor: default; }
+
+/* In-app confirm dialog (reuses the .modal / .exit-card layout). High z-index so it
+   sits above phone panels (z-70), captions (z-120) and the vault (z-130). */
+.app-confirm { z-index: 420; }
+.app-confirm .ac-ok {
+  background: #e5484d; color: #fff; border: 0; border-radius: 10px;
+  padding: 9px 18px; font-weight: 600; cursor: pointer; transition: background .12s ease;
+}
+.app-confirm .ac-ok:hover { background: #d33b40; }
 
 .chat-input { display: flex; align-items: flex-end; gap: 8px; padding: 12px; border-top: 1px solid var(--border); }
 .chat-input input, .chat-input textarea {

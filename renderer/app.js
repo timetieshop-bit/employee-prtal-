@@ -155,6 +155,56 @@ function hideMsgToast() {
   el.classList.remove('show');
   setTimeout(() => { el.hidden = true; }, 460); // match the slide-up transition
 }
+
+// In-app confirm dialog. Used instead of the native window.confirm(), which in this
+// kiosk window blurs the app and leaves inputs (chat box, exit password) unable to
+// receive typing. Returns a Promise<boolean>. Esc = cancel, Enter = confirm.
+function appConfirm(message, opts) {
+  opts = opts || {};
+  const title = opts.title || 'Please confirm';
+  const okLabel = opts.ok || 'OK';
+  const cancelLabel = opts.cancel || 'Cancel';
+  return new Promise((resolve) => {
+    const modal = document.createElement('div');
+    modal.className = 'modal app-confirm';
+    modal.innerHTML =
+      '<div class="exit-card">' +
+        '<h2>' + escapeHtml(title) + '</h2>' +
+        '<p class="muted">' + escapeHtml(message) + '</p>' +
+        '<div class="exit-actions">' +
+          '<button type="button" class="secondary-btn ac-cancel">' + escapeHtml(cancelLabel) + '</button>' +
+          '<button type="button" class="ac-ok">' + escapeHtml(okLabel) + '</button>' +
+        '</div>' +
+      '</div>';
+    const onKey = (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); done(false); }
+      else if (e.key === 'Enter') { e.preventDefault(); done(true); }
+    };
+    const done = (v) => {
+      document.removeEventListener('keydown', onKey, true);
+      try { modal.remove(); } catch (_) {}
+      resolve(v);
+    };
+    modal.querySelector('.ac-cancel').addEventListener('click', () => done(false));
+    modal.querySelector('.ac-ok').addEventListener('click', () => done(true));
+    modal.addEventListener('mousedown', (e) => { if (e.target === modal) done(false); });
+    document.addEventListener('keydown', onKey, true);
+    document.body.appendChild(modal);
+    const okBtn = modal.querySelector('.ac-ok');
+    if (okBtn) setTimeout(() => { try { okBtn.focus(); } catch (_) {} }, 0);
+  });
+}
+
+// Friendly one-line preview of a message for toasts/notifications. A voice note's
+// stored body is JSON metadata ({"d":5,"m":"audio/webm"}); never show that raw.
+function msgPreviewText(dl) {
+  if (!dl) return '';
+  const b = String(dl.body || '');
+  if (dl.kind === 'voice' || /"m"\s*:\s*"audio\//i.test(b) || /^\s*audio\/[a-z0-9.+-]+\s*$/i.test(b)) {
+    return '🎤 Voice message';
+  }
+  return b;
+}
 // Escape HTML, then highlight #tags and @mentions.
 function renderBody(text) {
   return escapeHtml(text).replace(/(^|\s)([#@][\w-]+)/g,
@@ -1493,7 +1543,7 @@ async function checkActivity() {
   if (lastDirectUnread !== null && du > lastDirectUnread && res.directLatest && !viewingSender) {
     const fromC = headContact(res.directLatest.from_id, res.directLatest.from);
     bumpHeadUnread(fromC); // open/raise a dock head for this person (up to 3) + badge it
-    showMsgToast('New message · ' + res.directLatest.from, res.directLatest.body,
+    showMsgToast('New message · ' + res.directLatest.from, msgPreviewText(res.directLatest),
       () => openConversationWith(res.directLatest.from_id, res.directLatest.from));
   }
   lastDirectUnread = du;
@@ -2235,7 +2285,12 @@ async function loadConversation(scroll) {
       del.className = 'msg-del';
       del.title = 'Delete for everyone';
       del.setAttribute('aria-label', 'Delete message');
-      del.textContent = '🗑';
+      del.innerHTML =
+        '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" ' +
+        'stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+        '<path d="M3 6h18"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/>' +
+        '<path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>' +
+        '<line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg>';
       row.appendChild(del);
     }
     box.appendChild(row);
@@ -2770,7 +2825,11 @@ if (chatMsgBox) {
     const row = delBtn.closest('.msg');
     const mid = row && parseInt(row.dataset.mid || '0', 10);
     if (!mid) return;
-    if (!confirm('Delete this message for everyone?')) return;
+    // In-app confirm (NOT native confirm(), which blurs the kiosk window and leaves
+    // the chat + exit-password inputs locked).
+    const ok = await appConfirm('Delete this message for everyone? This can’t be undone.',
+      { title: 'Delete message', ok: 'Delete', cancel: 'Cancel' });
+    if (!ok) return;
     delBtn.disabled = true;
     try {
       const res = await window.portal.chatDelete(mid);
