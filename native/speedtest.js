@@ -1,0 +1,121 @@
+// Background network test for the logged-in agent, triggered on demand by an admin.
+// Throughput → Cloudflare (true internet speed); latency/jitter/loss → the VPS over
+// UDP (where RTP actually goes), via a small echo responder on the VPS. Local IP +
+// MAC come from the OS; the public IP is filled in server-side from the request.
+const os = require('os');
+const dgram = require('dgram');
+
+function activeIface() {
+  const ifs = os.networkInterfaces();
+  for (const name of Object.keys(ifs)) {
+    for (const a of ifs[name] || []) {
+      if (a.family === 'IPv4' && !a.internal) return { name, ip: a.address, mac: a.mac };
+    }
+  }
+  return { name: '', ip: '', mac: '' };
+}
+
+async function measureDownload(bytes, timeoutMs) {
+  const ctl = new AbortController();
+  const t = setTimeout(() => { try { ctl.abort(); } catch (_) {} }, timeoutMs);
+  try {
+    const res = await fetch(`https://speed.cloudflare.com/__down?bytes=${bytes}`, { signal: ctl.signal, cache: 'no-store' });
+    const reader = res.body.getReader();
+    let total = 0, first = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!first) first = Date.now();
+      total += value.length;
+    }
+    const secs = (Date.now() - (first || Date.now())) / 1000;
+    return { mbps: secs > 0 ? +(((total * 8) / secs) / 1e6).toFixed(2) : 0, bytes: total };
+  } finally { clearTimeout(t); }
+}
+
+async function measureUpload(bytes, timeoutMs) {
+  const ctl = new AbortController();
+  const t = setTimeout(() => { try { ctl.abort(); } catch (_) {} }, timeoutMs);
+  try {
+    const body = Buffer.alloc(bytes);
+    const start = Date.now();
+    await fetch('https://speed.cloudflare.com/__up', {
+      method: 'POST', body, signal: ctl.signal,
+      headers: { 'Content-Type': 'application/octet-stream' },
+    });
+    const secs = (Date.now() - start) / 1000;
+    return { mbps: secs > 0 ? +(((bytes * 8) / secs) / 1e6).toFixed(2) : 0, bytes };
+  } finally { clearTimeout(t); }
+}
+
+// Send `count` UDP probes to the VPS echo, spaced `gapMs`, wait `tailMs` for stragglers.
+function measureUdp(host, port, count, gapMs, tailMs) {
+  return new Promise((resolve) => {
+    let sock;
+    try { sock = dgram.createSocket('udp4'); }
+    catch (_) { return resolve({ latency: null, jitter: null, loss: 100, min: null, max: null, sent: 0, recv: 0 }); }
+    const sentAt = new Array(count).fill(0);
+    const rtts = []; // arrival order
+    let recv = 0, done = false;
+    sock.on('message', (msg) => {
+      if (!msg || msg.length < 4) return;
+      const seq = msg.readUInt32BE(0);
+      if (seq >= 0 && seq < count && sentAt[seq]) {
+        rtts.push(Date.now() - sentAt[seq]);
+        sentAt[seq] = 0; // dedupe
+        recv++;
+      }
+    });
+    sock.on('error', () => {}); // ignore — shows up as loss
+    const finish = () => {
+      if (done) return; done = true;
+      try { sock.close(); } catch (_) {}
+      const loss = +(((count - recv) / count) * 100).toFixed(1);
+      const avg = recv ? +(rtts.reduce((s, x) => s + x, 0) / recv).toFixed(1) : null;
+      const min = recv ? Math.min.apply(null, rtts) : null;
+      const max = recv ? Math.max.apply(null, rtts) : null;
+      let jit = null;
+      if (recv > 1) { let d = 0; for (let i = 1; i < rtts.length; i++) d += Math.abs(rtts[i] - rtts[i - 1]); jit = +(d / (rtts.length - 1)).toFixed(1); }
+      resolve({ latency: avg, jitter: jit, loss, min, max, sent: count, recv });
+    };
+    let i = 0;
+    const sendOne = () => {
+      if (i >= count) { setTimeout(finish, tailMs); return; }
+      const buf = Buffer.alloc(16);
+      buf.writeUInt32BE(i, 0);
+      buf.writeDoubleBE(Date.now(), 4);
+      sentAt[i] = Date.now();
+      try { sock.send(buf, port, host, () => {}); } catch (_) {}
+      i++;
+      setTimeout(sendOne, gapMs);
+    };
+    sendOne();
+  });
+}
+
+// Runs the full test. Never throws — a failed leg just comes back null.
+async function runSpeedTest(opts) {
+  opts = opts || {};
+  const udpHost = opts.udpHost, udpPort = opts.udpPort || 40400;
+  const iface = activeIface();
+  const out = {
+    local_ip: iface.ip, mac: iface.mac,
+    download_mbps: null, upload_mbps: null,
+    latency_ms: null, jitter_ms: null, loss_pct: null,
+  };
+  let down = null, up = null;
+  try { down = await measureDownload(10000000, 30000); out.download_mbps = down.mbps; } catch (_) {}
+  try { up = await measureUpload(5000000, 30000); out.upload_mbps = up.mbps; } catch (_) {}
+  let udp = { latency: null, jitter: null, loss: null, min: null, max: null, sent: 0, recv: 0 };
+  if (udpHost) { try { udp = await measureUdp(udpHost, udpPort, 30, 25, 1500); } catch (_) {} }
+  out.latency_ms = udp.latency; out.jitter_ms = udp.jitter; out.loss_pct = udp.loss;
+  out.extra = JSON.stringify({
+    rttMin: udp.min, rttMax: udp.max, probesSent: udp.sent, probesRecv: udp.recv,
+    iface: iface.name, platform: process.platform,
+    downBytes: down ? down.bytes : 0, upBytes: up ? up.bytes : 0,
+    at: new Date().toISOString(),
+  });
+  return out;
+}
+
+module.exports = { runSpeedTest };

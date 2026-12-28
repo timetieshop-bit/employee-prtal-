@@ -339,6 +339,28 @@ async function apiCall(path, method = 'POST', payload = null, timeoutMs = 15000)
   }
 }
 
+// ---- Background network speed test (admin-triggered) ----------------------
+// Polls the server for a pending request for THIS logged-in agent; when one is
+// found, runs the test (Cloudflare throughput + UDP latency/jitter/loss to the
+// VPS) silently and posts the result back. No UI — the agent isn't interrupted.
+const speedtest = require('./native/speedtest');
+const SPEEDTEST_UDP = {
+  host: process.env.PORTAL_SPEEDTEST_HOST || '156.67.103.184',
+  port: parseInt(process.env.PORTAL_SPEEDTEST_PORT || '40400', 10),
+};
+let speedtestBusy = false;
+async function speedtestPoll() {
+  if (!isLoggedIn || !currentToken || speedtestBusy) return;
+  const r = await apiCall('speedtest_poll.php', 'GET');
+  if (!r || !r.run) return;
+  speedtestBusy = true;
+  try {
+    const m = await speedtest.runSpeedTest({ udpHost: SPEEDTEST_UDP.host, udpPort: SPEEDTEST_UDP.port });
+    await apiCall('speedtest_result.php', 'POST', m, 20000);
+  } catch (_) {} finally { speedtestBusy = false; }
+}
+setInterval(speedtestPoll, 15000);
+
 // capturePage() with a hard timeout. Electron's capturePage usually settles, but
 // on some GPU/compositor states it can hang; in a self-gating capture loop that
 // wedges the busy flag forever (see apiCall's note). Racing it against a timer
