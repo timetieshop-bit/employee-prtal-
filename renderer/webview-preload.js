@@ -43,6 +43,91 @@ try {
 } catch (_) {}
 
 // ============================================================
+// Post-132 built-in polyfills (Salesforce Aura only).
+// Salesforce's current Aura/Experience bundle is built for a newer Chromium than this
+// engine ships (Chromium 132) and calls JS built-ins added after 132. On the older
+// engine those are undefined, so Aura's context-merge throws "f is not a function"
+// and the page stays blank. We can't change the engine here, so — ONLY on Salesforce
+// hosts, and ONLY when the native is missing — we install spec-shaped polyfills before
+// the page's scripts run. Scoped to the embedded browser; no effect on other sites or
+// the app's own renderer (the phones).
+try {
+  if (/(^|\.)(myentergy\.com|entergy\.com|force\.com|salesforce\.com|salesforce-sites\.com|lightning\.com|forceusercontent\.com|sfdcstatic\.com|site\.com)$/i.test((location.hostname || '').toLowerCase())) {
+    const def = (obj, name, value) => {
+      try { if (obj && typeof obj[name] !== 'function') Object.defineProperty(obj, name, { value, configurable: true, writable: true }); } catch (_) {}
+    };
+    // Promise.try (Chrome 134), Promise.withResolvers (119)
+    if (typeof Promise !== 'undefined') {
+      def(Promise, 'try', function (fn) {
+        const args = Array.prototype.slice.call(arguments, 1);
+        return new Promise(function (resolve) { resolve(fn.apply(undefined, args)); });
+      });
+      def(Promise, 'withResolvers', function () {
+        let resolve, reject;
+        const promise = new Promise(function (res, rej) { resolve = res; reject = rej; });
+        return { promise, resolve, reject };
+      });
+    }
+    // Error.isError (Chrome 134)
+    def(Error, 'isError', function (v) {
+      return v instanceof Error || Object.prototype.toString.call(v) === '[object Error]';
+    });
+    // RegExp.escape (Chrome 136)
+    def(RegExp, 'escape', function (s) {
+      s = String(s);
+      s = s.replace(/[\^$\\.*+?()[\]{}|\/]/g, '\\$&');
+      return s.replace(/^[0-9a-zA-Z]/, function (c) { return '\\x' + c.charCodeAt(0).toString(16).padStart(2, '0'); });
+    });
+    // Array.fromAsync (Chrome 121)
+    def(Array, 'fromAsync', async function (items, mapFn, thisArg) {
+      const out = [];
+      let i = 0;
+      if (items && typeof items[Symbol.asyncIterator] === 'function') {
+        for await (const v of items) out.push(mapFn ? await mapFn.call(thisArg, v, i++) : v);
+      } else {
+        for (const v of Array.from(items)) out.push(mapFn ? await mapFn.call(thisArg, v, i++) : v);
+      }
+      return out;
+    });
+    // Uint8Array base64 / hex (Chrome 137-140): static fromBase64/fromHex + prototype toBase64/toHex
+    if (typeof Uint8Array !== 'undefined') {
+      def(Uint8Array, 'fromBase64', function (str, opts) {
+        opts = opts || {};
+        let s = String(str).replace(/\s+/g, '');
+        if (opts.alphabet === 'base64url') s = s.replace(/-/g, '+').replace(/_/g, '/');
+        const bin = atob(s);
+        const out = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+        return out;
+      });
+      def(Uint8Array, 'fromHex', function (str) {
+        const s = String(str);
+        const out = new Uint8Array(s.length >> 1);
+        for (let i = 0; i < out.length; i++) out[i] = parseInt(s.substr(i * 2, 2), 16);
+        return out;
+      });
+      def(Uint8Array.prototype, 'toBase64', function (opts) {
+        opts = opts || {};
+        let bin = '';
+        for (let i = 0; i < this.length; i++) bin += String.fromCharCode(this[i]);
+        let b64 = btoa(bin);
+        if (opts.alphabet === 'base64url') b64 = b64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+        return b64;
+      });
+      def(Uint8Array.prototype, 'toHex', function () {
+        let s = '';
+        for (let i = 0; i < this.length; i++) s += this[i].toString(16).padStart(2, '0');
+        return s;
+      });
+    }
+    // Atomics.pause (Chrome 136) — a scheduling hint; a no-op is spec-safe.
+    if (typeof Atomics !== 'undefined') def(Atomics, 'pause', function () {});
+    // Math.sumPrecise (Chrome 137)
+    def(Math, 'sumPrecise', function (iter) { let s = 0; for (const x of iter) s += x; return s; });
+  }
+} catch (_) {}
+
+// ============================================================
 // Browser-fidelity normalization
 // The embedded browser is driven by a human agent, but Electron leaks a few JS
 // signals (Electron brands in navigator.userAgentData, no window.chrome, empty
