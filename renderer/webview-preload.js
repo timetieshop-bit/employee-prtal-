@@ -16,63 +16,53 @@ try {
 } catch (_) { try { window.__EP_APP = true; window.__EMPLOYEE_PORTAL = true; } catch (__) {} }
 
 // ============================================================
-// Browser-fidelity normalization (injected into the page's MAIN world)
-// The webview now runs with STANDARD contextIsolation (so Salesforce Lightning boots),
-// so this isolated-world preload can't touch the page's own window/navigator directly.
-// Electron omits window.chrome and can leave navigator.languages empty, which — with
-// the Chrome UA we send — reads as an automated client and can trip false "confirm
-// you're not a bot" walls (e.g. Google search). We restore just those two, by injecting
-// a tiny document-start <script> that runs in the page's own world before its scripts.
-// SKIPPED entirely on Salesforce/Aura hosts, which must keep a pristine realm.
+// Browser-fidelity normalization (runs DIRECTLY in the page's main world)
+// Per-tab realm: Salesforce/Aura tabs run with contextIsolation ON (standard realm, so
+// Aura boots) and this preload leaves them UNTOUCHED. Every other tab runs with
+// contextIsolation OFF, so this preload shares the page's own world and applies the
+// fidelity DIRECTLY — reliable and CSP-immune, exactly as it did before the Salesforce
+// work, which is why bot walls (CloudFront / Akamai) never flagged the browser then.
 // navigator.webdriver stays native-false via --disable-blink-features=AutomationControlled
 // (main.js); userAgentData / plugins / WebGL are left native (honest beats a detected lie).
 // ============================================================
 (() => {
   try {
     const host = (location.hostname || '').toLowerCase();
-    // Keep Salesforce Lightning realms completely untouched (this is the host set that
-    // only boots in a clean, unmodified JS realm).
+    // Salesforce tabs are isolated (handled by contextIsolation); leave them pristine.
     if (/(^|\.)(myentergy\.com|entergy\.com|force\.com|salesforce\.com|salesforce-sites\.com|lightning\.com|forceusercontent\.com|sfdcstatic\.com|site\.com)$/i.test(host)) return;
-    const code =
-      '(function(){' +
-        // Hide SharedArrayBuffer on non-isolated pages. The app enables SAB app-wide
-        // for the softphone, which exposes it inside embedded sites even though they
-        // are NOT cross-origin isolated — an impossible combo in real Chrome and a hard
-        // bot signal (CloudFront / Akamai 403 "access denied / security review"). Real
-        // Chrome exposes SAB only when crossOriginIsolated, so remove it to match. Only
-        // by true delete — never a getter returning undefined (that leaves it "present
-        // but undefined", which broke Salesforce Aura; Salesforce is skipped above).
-        'try{if(!self.crossOriginIsolated&&typeof SharedArrayBuffer!=="undefined"){delete window.SharedArrayBuffer;}}catch(e){}' +
-        'try{if(!window.chrome){window.chrome={runtime:{}};}else if(!window.chrome.runtime){window.chrome.runtime={};}}catch(e){}' +
-        'try{if(!navigator.languages||!navigator.languages.length){' +
-          'Object.defineProperty(Navigator.prototype,"languages",{get:function(){return ["en-US","en"];},configurable:true});' +
-        '}}catch(e){}' +
-      '})();';
-    // Inject into the page's main world. At document-start documentElement may not
-    // exist yet, and appending a <script> to the bare `document` fails — so none of the
-    // fidelity would reach the page (every site then flags). Inject the instant <html>
-    // appears (before the page's own scripts) and retry until it lands exactly once.
-    let done = false;
-    const inject = () => {
-      if (done) return true;
-      const parent = document.documentElement || document.head || document.body;
-      if (!parent) return false;
-      try {
-        const s = document.createElement('script');
-        s.textContent = code;
-        parent.appendChild(s);
-        s.remove();
-        done = true;
-        return true;
-      } catch (_) { return false; }
-    };
-    if (!inject()) {
-      try {
-        const obs = new MutationObserver(() => { if (inject()) obs.disconnect(); });
-        obs.observe(document, { childList: true, subtree: true });
-      } catch (_) {}
-      try { document.addEventListener('readystatechange', inject, true); } catch (_) {}
-    }
+
+    // 1) Strip Node/CommonJS globals that Electron leaks into the main world under
+    //    contextIsolation:false — bot detectors treat process/require/Buffer as a hard
+    //    automation signal. (The preload keeps its own lexical require, so this is safe.)
+    ['module', 'exports', 'require', 'process', 'global', 'Buffer', '__dirname', '__filename'].forEach((k) => {
+      try { if (k in window) { try { delete window[k]; } catch (_) { try { window[k] = undefined; } catch (__) {} } } } catch (_) {}
+    });
+
+    // 2) Hide SharedArrayBuffer on non-isolated pages. The app enables SAB app-wide for
+    //    the softphone, which exposes it inside embedded sites even though they are NOT
+    //    cross-origin isolated — an impossible combo in real Chrome and a hard bot signal
+    //    (CloudFront / Akamai "access denied / security review"). Remove it to match real
+    //    Chrome. True delete only — never a getter returning undefined.
+    try {
+      if (!self.crossOriginIsolated && typeof SharedArrayBuffer !== 'undefined') {
+        try { delete window.SharedArrayBuffer; } catch (_) {}
+      }
+    } catch (_) {}
+
+    // 3) window.chrome: Electron omits it; add only the minimal runtime object real Chrome
+    //    exposes. (No fabricated loadTimes/csi/app — those read as non-native lies.)
+    try {
+      if (!window.chrome) window.chrome = { runtime: {} };
+      else if (!window.chrome.runtime) window.chrome.runtime = {};
+    } catch (_) {}
+
+    // 4) navigator.languages present (empty is itself a tell). On the prototype, where
+    //    real Chrome keeps it — an own-instance copy is a different tell.
+    try {
+      if (!navigator.languages || !navigator.languages.length) {
+        Object.defineProperty(Navigator.prototype, 'languages', { get: () => ['en-US', 'en'], configurable: true });
+      }
+    } catch (_) {}
   } catch (_) {}
 })();
 

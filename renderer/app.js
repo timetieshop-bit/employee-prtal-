@@ -490,10 +490,21 @@ function toTarget(value) {
     : `https://www.google.com/search?q=${encodeURIComponent(v)}`;
 }
 
+// Salesforce/Aura hosts need a STANDARD isolated JS realm to boot (contextIsolation ON).
+// Every other host runs with contextIsolation OFF so the webview preload's bot-fidelity
+// shims run directly in the page's world (what keeps CloudFront/Akamai from flagging us).
+const SF_REALM_RE = /(^|\.)(myentergy\.com|entergy\.com|force\.com|salesforce\.com|salesforce-sites\.com|lightning\.com|forceusercontent\.com|sfdcstatic\.com|site\.com)$/i;
+function isSalesforceRealm(u) {
+  try { return SF_REALM_RE.test(new URL(u).hostname.toLowerCase()); } catch (_) { return false; }
+}
+
 function createTab(url = HOME_URL, activate = true, opts = {}) {
   const id = ++tabSeq;
   const view = document.createElement('webview');
   view.setAttribute('partition', 'persist:work'); // shared proxied, locked session
+  // Set the per-tab realm BEFORE attach so will-attach-webview sees it.
+  const _salesforce = isSalesforceRealm(url);
+  view.setAttribute('webpreferences', 'contextIsolation=' + (_salesforce ? 'yes' : 'no'));
   // Allow pages to open popups/target=_blank; the main process intercepts them
   // (window-open handler) and we turn each into a new in-app tab via nav:external.
   view.setAttribute('allowpopups', '');
@@ -507,8 +518,22 @@ function createTab(url = HOME_URL, activate = true, opts = {}) {
   const tab = {
     id, view, title: opts.displayName || 'New tab', url, loading: true,
     protected: !!opts.protected, displayName: opts.displayName || '',
+    _iso: _salesforce, // the JS realm this webview was created with (Salesforce = isolated)
   };
   tabs.push(tab);
+
+  // If this tab ever navigates across the Salesforce realm boundary (e.g. an in-page
+  // link or redirect into/out of a Lightning site), its fixed webview realm would be
+  // wrong — a Salesforce page would go blank, or a normal page would lose its fidelity
+  // and get flagged. Re-open such a navigation in a FRESH tab with the correct realm.
+  view.addEventListener('will-navigate', (e) => {
+    try {
+      if (!e.url || tab.protected) return;
+      if (isSalesforceRealm(e.url) === !!tab._iso) return; // same realm — fine
+      const openInRightRealm = () => { try { createTab(e.url, true); closeTab(tab.id); } catch (_) {} };
+      setTimeout(openInRightRealm, 0);
+    } catch (_) {}
+  });
 
   view.addEventListener('page-title-updated', (e) => {
     // Protected tabs keep the sheet name as their title (don't leak the doc's own title).
@@ -672,6 +697,9 @@ function navigate(input) {
   if (!target) return;
   const t = activeTab();
   if (t) {
+    // Crossing the Salesforce realm boundary needs a webview built with the other
+    // contextIsolation setting — open it in a fresh, correctly-configured tab.
+    if (isSalesforceRealm(target) !== !!t._iso) { createTab(target, true); closeTab(t.id); return; }
     // Instant feedback: don't wait for did-start-loading (which can lag).
     t.loading = true;
     renderTabs();

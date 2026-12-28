@@ -562,7 +562,7 @@ function lockWebContents(wc) {
         webPreferences: {
           partition: 'persist:work',   // same proxied session + permissions
           preload: WEBVIEW_PRELOAD,
-          contextIsolation: true, nodeIntegration: false, sandbox: false, // standard isolated realm (matches webview; Aura needs it)
+          contextIsolation: false, nodeIntegration: false, sandbox: false, // popups (form-posts) use the shared-world default, like a normal tab
           devTools: false,
         },
       },
@@ -676,17 +676,20 @@ function createWindow() {
 
   // Force the right settings onto the embedded browser and inject the
   // clipboard-lock preload before it loads anything.
-  mainWindow.webContents.on('will-attach-webview', (_e, webPreferences) => {
+  mainWindow.webContents.on('will-attach-webview', (_e, webPreferences, params) => {
     webPreferences.preload = WEBVIEW_PRELOAD;
-    // contextIsolation MUST stay ON. It was briefly turned OFF so the preload could run
-    // its fidelity shims in each page's own world, but that loosens the JS realm and
-    // Salesforce Lightning (Aura) refuses to boot in a modified realm — the myentergy
-    // "blank page" was exactly that. With isolation ON, pages get a standard Chrome-like
-    // realm; the clipboard isolation and autofill still work from the isolated world
-    // (they use DOM events + ipc), and the few fidelity shims we still need are injected
-    // into the page's main world by the preload (see webview-preload.js), skipping
-    // Salesforce. nodeIntegration stays OFF; the page can't reach require/ipc.
-    webPreferences.contextIsolation = true;
+    // contextIsolation is chosen PER TAB by the renderer via the webview's
+    // `webpreferences` attribute (see createTab in app.js):
+    //   • ON  for Salesforce/Aura tabs — Lightning refuses to boot in a modified JS
+    //     realm, so those tabs get a standard isolated realm and the preload leaves
+    //     the page untouched.
+    //   • OFF for every other tab — the preload then shares the page's own world and
+    //     applies its fidelity shims DIRECTLY (reliable, CSP-immune), which is what
+    //     kept bot walls (CloudFront/Akamai) from flagging the browser before.
+    // Parse the attribute string ourselves so the result doesn't depend on Electron's
+    // boolean coercion; default OFF (the common case) when it's absent.
+    const _wp = String((params && params.webpreferences) || '');
+    webPreferences.contextIsolation = /contextisolation\s*=\s*(1|true|yes|on)\b/i.test(_wp);
     webPreferences.nodeIntegration = false;
     webPreferences.nodeIntegrationInSubFrames = false;
     webPreferences.sandbox = false; // so the preload can use ipcRenderer for the internal clipboard
