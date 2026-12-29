@@ -587,7 +587,12 @@ function applyAddrForTab(t) {
     address.classList.add('protected');
     if (addrBm) addrBm.hidden = true;
   } else {
-    address.value = t ? addrFor(t.url) : '';
+    // Don't clobber what the user is typing: only sync the address to the tab's URL
+    // when they aren't actively editing it. Otherwise a freshly opened tab finishing
+    // its load (did-navigate / did-stop-loading) would erase what they just typed.
+    if (document.activeElement !== address) {
+      address.value = t ? addrFor(t.url) : '';
+    }
     address.readOnly = false;
     address.classList.remove('protected');
     if (addrBm) addrBm.hidden = false;
@@ -637,6 +642,16 @@ function closeTab(id) {
 }
 
 let tabNewEl = null; // the "+" button; kept as a reference so it survives re-renders
+// A clean globe used as the tab icon when a site has no favicon (or its favicon fails
+// to load) — nicer than a broken-image / empty dot. Inherits the tab's text colour.
+const FAV_GLOBE_SVG =
+  '<svg class="tab-fav tab-fav-default" viewBox="0 0 24 24" width="15" height="15" ' +
+  'fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" ' +
+  'stroke-linejoin="round" aria-hidden="true">' +
+  '<circle cx="12" cy="12" r="9"/><line x1="3" y1="12" x2="21" y2="12"/>' +
+  '<path d="M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18"/></svg>';
+window.__favFallback = function (img) { try { img.outerHTML = FAV_GLOBE_SVG; } catch (_) {} };
+
 function renderTabs() {
   const strip = document.getElementById('tabs');
   if (!tabNewEl) tabNewEl = document.getElementById('tab-new');
@@ -649,8 +664,8 @@ function renderTabs() {
       `${t.loading
         ? '<span class="tab-dot loading"></span>'
         : (t.favicon
-          ? `<img class="tab-fav" src="${escapeHtml(t.favicon)}" onerror="this.outerHTML='&lt;span class=&quot;tab-dot&quot;&gt;&lt;/span&gt;'" />`
-          : '<span class="tab-dot"></span>')}
+          ? `<img class="tab-fav" src="${escapeHtml(t.favicon)}" onerror="window.__favFallback(this)" />`
+          : FAV_GLOBE_SVG)}
        <span class="tab-title">${escapeHtml(title)}</span>
        <span class="tab-close" title="Close tab">×</span>`;
     el.title = title;

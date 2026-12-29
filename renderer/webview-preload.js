@@ -24,7 +24,7 @@ try {
 // it on non-isolated pages — an impossible combo in real Chrome and a bot signal) and
 // adds the minimal window.chrome.runtime / navigator.languages real Chrome has.
 // Salesforce/Aura hosts are SKIPPED entirely — they must keep a pristine realm.
-// navigator.webdriver stays native-false via --disable-blink-features=AutomationControlled.
+// navigator.webdriver is native-false (Electron default; we don't enable automation).
 // (The real-IP leak that was the main flag cause is fixed separately, in applyProxy.)
 // ============================================================
 (() => {
@@ -36,6 +36,24 @@ try {
         'try{if(!self.crossOriginIsolated&&typeof SharedArrayBuffer!=="undefined"){delete window.SharedArrayBuffer;}}catch(e){}' +
         'try{if(!window.chrome){window.chrome={runtime:{}};}else if(!window.chrome.runtime){window.chrome.runtime={};}}catch(e){}' +
         'try{if(!navigator.languages||!navigator.languages.length){Object.defineProperty(Navigator.prototype,"languages",{get:function(){return ["en-US","en"];},configurable:true});}}catch(e){}' +
+        // Google-only: make the JS fingerprint match the "Google Chrome" sec-ch-ua HEADER
+        // we send and expose the legacy chrome.* timing APIs real Chrome has, so reCAPTCHA
+        // on Google search stops treating this as an automated browser. Scoped to Google /
+        // reCAPTCHA hosts so no other site (or Salesforce) is affected.
+        'try{var H=(location.hostname||"").toLowerCase();' +
+        'if(/(^|\\.)google(\\.[a-z]{2,3}){1,2}$/.test(H)||/(^|\\.)(gstatic|googleapis|recaptcha|google)\\.(com|net)$/.test(H)){' +
+          'var M=(navigator.userAgent.match(/Chrome\\/(\\d+)/)||[])[1]||"132";' +
+          'var B=[{brand:"Not/A)Brand",version:"8"},{brand:"Chromium",version:M},{brand:"Google Chrome",version:M}];' +
+          'var FV=[{brand:"Not/A)Brand",version:"8.0.0.0"},{brand:"Chromium",version:M+".0.0.0"},{brand:"Google Chrome",version:M+".0.0.0"}];' +
+          'if(navigator.userAgentData){' +
+            'try{Object.defineProperty(navigator.userAgentData,"brands",{get:function(){return B.slice();},configurable:true});}catch(e){}' +
+            'try{var G=navigator.userAgentData.getHighEntropyValues.bind(navigator.userAgentData);' +
+              'navigator.userAgentData.getHighEntropyValues=function(h){return G(h).then(function(r){try{r.brands=B.slice();if("fullVersionList" in r)r.fullVersionList=FV.slice();}catch(e){}return r;});};}catch(e){}' +
+          '}' +
+          'try{if(typeof window.chrome.loadTimes!=="function")window.chrome.loadTimes=function(){return{requestTime:Date.now()/1000,startLoadTime:Date.now()/1000,commitLoadTime:Date.now()/1000,finishLoadTime:Date.now()/1000,firstPaintTime:Date.now()/1000,navigationType:"Other"};};}catch(e){}' +
+          'try{if(typeof window.chrome.csi!=="function")window.chrome.csi=function(){return{onloadT:Date.now(),startE:Date.now(),pageT:Math.random()*1000,tran:15};};}catch(e){}' +
+          'try{if(!window.chrome.app)window.chrome.app={isInstalled:false,InstallState:{DISABLED:"disabled",INSTALLED:"installed",NOT_INSTALLED:"not_installed"},RunningState:{CANNOT_RUN:"cannot_run",READY_TO_RUN:"ready_to_run",RUNNING:"running"}};}catch(e){}' +
+        '}}catch(e){}' +
       '})();';
     // At document-start documentElement may not exist yet; inject the instant <html>
     // appears (before the page's own scripts) and retry until it lands exactly once.
