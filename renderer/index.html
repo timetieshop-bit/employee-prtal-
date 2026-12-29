@@ -402,6 +402,23 @@
     <div id="chat-dock" class="chat-dock"></div>
   </section>
 
+  <!-- INACTIVITY WARNING (full screen) -->
+  <div id="inactivity-overlay" hidden>
+    <div class="inact-card">
+      <div class="inact-ring">
+        <svg viewBox="0 0 120 120" class="inact-ring-svg" aria-hidden="true">
+          <circle class="inact-ring-bg" cx="60" cy="60" r="52"/>
+          <circle id="inact-ring-fg" class="inact-ring-fg" cx="60" cy="60" r="52"/>
+        </svg>
+        <div class="inact-count" id="inact-count">15</div>
+      </div>
+      <h2 class="inact-title" id="inact-title">Are you still there?</h2>
+      <p class="inact-sub" id="inact-sub">We haven't seen any activity for a while. Tap the button to confirm you're at your desk.</p>
+      <button type="button" id="inact-btn" class="inact-btn">I'm active, just no work right now</button>
+      <p class="inact-foot" id="inact-foot">Marked away if you don't confirm in time.</p>
+    </div>
+  </div>
+
   <!-- EXIT PASSWORD MODAL -->
   <div id="exit-modal" class="modal" hidden>
     <form id="exit-form" class="exit-card">

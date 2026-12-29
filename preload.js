@@ -7,6 +7,10 @@ contextBridge.exposeInMainWorld('portal', {
   acceptConsent: () => ipcRenderer.invoke('auth:consent'),
   // Admin "Quick out": main process tells the renderer it has been force-logged-out.
   onForceLogout: (cb) => { try { ipcRenderer.on('auth:force-logout', () => { try { cb(); } catch (_) {} }); } catch (_) {} },
+  // Inactivity warning: main detects no activity and asks the renderer to show the warning.
+  onInactivityWarn: (cb) => { try { ipcRenderer.on('inactivity:warn', (_e, d) => { try { cb(d || {}); } catch (_) {} }); } catch (_) {} },
+  onInactivityClear: (cb) => { try { ipcRenderer.on('inactivity:clear', () => { try { cb(); } catch (_) {} }); } catch (_) {} },
+  inactivityAck: (wasAway, startedAt) => { try { ipcRenderer.send('inactivity:ack', { wasAway: !!wasAway, startedAt: startedAt || 0 }); } catch (_) {} },
 
   // Monitoring
   heartbeat: () => ipcRenderer.invoke('monitor:heartbeat'),

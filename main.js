@@ -1,4 +1,4 @@
-const { app, BrowserWindow, session, ipcMain, Menu, clipboard, desktopCapturer, webContents, MessageChannelMain } = require('electron');
+const { app, BrowserWindow, session, ipcMain, Menu, clipboard, desktopCapturer, webContents, MessageChannelMain, powerMonitor } = require('electron');
 const path = require('path');
 const { exec, execFile } = require('child_process');
 const crypto = require('crypto');
@@ -1086,6 +1086,7 @@ function doForceLogout() {
   stopSupervisePoll();
   stopAgentMonPoll();
   stopForceLogoutPoll();
+  stopInactivityWatch();
   setSupervising(false);
   if (inboundPhone) { try { inboundPhone.stop(); } catch (_) {} inboundPhone = null; }
   currentInbound = null; pushInbound();
@@ -1093,6 +1094,81 @@ function doForceLogout() {
     try { mainWindow.webContents.send('auth:force-logout'); } catch (_) {}
   }
 }
+
+// ---- Inactivity watch: warn, then mark the agent "away" when there's no sign of work
+// (no mouse/keyboard, no call, no audio/video) for the configured number of minutes. ----
+const callBusy = { native: false, inbound: false };
+function setCallBusy(which, ev) {
+  if (ev === 'answered' || ev === 'incoming' || ev === 'ringing') callBusy[which] = true;
+  else if (ev === 'ended' || ev === 'failed' || ev === 'registerFailed') callBusy[which] = false;
+}
+function isCallActive() { return callBusy.native || callBusy.inbound; }
+function anyAudible() {
+  try {
+    const all = webContents.getAllWebContents();
+    for (const wc of all) { try { if (!wc.isDestroyed() && wc.isCurrentlyAudible()) return true; } catch (_) {} }
+  } catch (_) {}
+  return false;
+}
+let idleCfgMinutes = 5; // admin-set threshold, refreshed from the server
+function refreshIdleCfg() {
+  apiCall('idle_away.php', 'POST', { action: 'getcfg' })
+    .then((r) => { if (r && r.ok && Number(r.minutes) > 0) idleCfgMinutes = Number(r.minutes); })
+    .catch(() => {});
+}
+function idleThresholdSec() {
+  const m = Number(idleCfgMinutes);
+  return Math.max(30, (isFinite(m) && m > 0 ? m : 5) * 60); // floor 30s
+}
+let inactivityTimer = null;
+let inactivityWarnShown = false; // a warning is on screen, waiting for the user to ack
+let inactivityTicks = 0;
+function startInactivityWatch() {
+  stopInactivityWatch();
+  refreshIdleCfg();
+  inactivityTimer = setInterval(() => {
+    if (!currentToken || !isLoggedIn) return;
+    if ((++inactivityTicks % 60) === 0) refreshIdleCfg(); // re-read the threshold ~every 2 min
+    const busy = isCallActive() || anyAudible();
+    if (inactivityWarnShown) {
+      // While the warning is up, an incoming call / media means the agent is working
+      // again — clear it so the overlay can never block a call.
+      if (busy && mainWindow && !mainWindow.isDestroyed()) {
+        inactivityWarnShown = false;
+        try { mainWindow.webContents.send('inactivity:clear'); } catch (_) {}
+      }
+      return;
+    }
+    if (busy) return;
+    const idle = powerMonitor.getSystemIdleTime(); // seconds since last mouse/keyboard
+    if (idle >= idleThresholdSec()) {
+      inactivityWarnShown = true;
+      const startedAt = Date.now() - idle * 1000; // when activity actually stopped
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        try { mainWindow.webContents.send('inactivity:warn', { startedAt }); } catch (_) {}
+      }
+    }
+  }, 2000);
+}
+function stopInactivityWatch() {
+  if (inactivityTimer) { clearInterval(inactivityTimer); inactivityTimer = null; }
+  inactivityWarnShown = false;
+}
+// The renderer acks the warning: wasAway=false if pressed within 15s; wasAway=true if the
+// 15s lapsed (the agent was marked away) and they have now returned and pressed the button.
+ipcMain.on('inactivity:ack', (_e, data) => {
+  inactivityWarnShown = false;
+  try {
+    if (data && data.wasAway && data.startedAt) {
+      const secs = Math.max(1, Math.round((Date.now() - Number(data.startedAt)) / 1000));
+      apiCall('idle_away.php', 'POST', {
+        action: 'record',
+        started_at: Math.round(Number(data.startedAt) / 1000),
+        seconds: secs,
+      }).catch(() => {});
+    }
+  } catch (_) {}
+});
 
 // ---- Live screen supervision (admin watches the agent's portal) ----
 let supervising = false;
@@ -1514,6 +1590,7 @@ ipcMain.handle('auth:login', async (_event, { username, password }) => {
     startSupervisePoll();                 // fast detection of supervisor viewing
     startAgentMonPoll();                  // fast detection of supervisor mic monitoring
     startForceLogoutPoll();               // admin "Quick out" — kick this agent on demand
+    startInactivityWatch();               // warn + mark away on no activity
     // Drop any stale force-logout flag so a kick issued while this user was offline can't
     // immediately bounce a fresh login.
     apiCall('force_logout.php', 'POST', { action: 'clear' }).catch(() => {});
@@ -1775,7 +1852,7 @@ ipcMain.handle('native:start', (_e, cfg) => {
     if (nativePhone) { try { nativePhone.stop(); } catch (_) {} nativePhone = null; }
     nativePhone = new SipPhone(cfg);
     ['registered', 'registerFailed', 'ringing', 'answered', 'ended', 'failed', 'status', 'debug']
-      .forEach((ev) => nativePhone.on(ev, (arg) => nativeSend('native:event', { ev, arg })));
+      .forEach((ev) => nativePhone.on(ev, (arg) => { setCallBusy('native', ev); nativeSend('native:event', { ev, arg }); }));
     // Incoming decoded audio (Int16 @8k) → renderer speaker.
     nativePhone.on('audio', (pcm) => nativeSend('native:audio', Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength)));
     nativePhone.start();
@@ -1824,7 +1901,7 @@ ipcMain.handle('inbound:start', (_e, cfg) => {
     try { cfg.version = app.getVersion(); } catch (_) {} // report build in the REGISTER User-Agent
     inboundPhone = new InboundPhone(cfg);
     ['registered', 'registerFailed', 'incoming', 'answered', 'ended', 'status', 'debug']
-      .forEach((ev) => inboundPhone.on(ev, (arg) => nativeSend('inbound:event', Object.assign({ type: ev }, (arg && typeof arg === 'object') ? arg : { text: arg }))));
+      .forEach((ev) => inboundPhone.on(ev, (arg) => { setCallBusy('inbound', ev); nativeSend('inbound:event', Object.assign({ type: ev }, (arg && typeof arg === 'object') ? arg : { text: arg })); }));
     inboundPhone.on('audio', (pcm) => {
       // Off-main-thread playback path (when the renderer's SAB pipeline is live): send
       // the frame down the dedicated port → Web Worker → SharedArrayBuffer → worklet.
@@ -2050,6 +2127,7 @@ ipcMain.handle('auth:logout', async () => {
     stopSupervisePoll();
     stopAgentMonPoll();
     stopForceLogoutPoll();
+    stopInactivityWatch();
     setSupervising(false);
     if (inboundPhone) { try { inboundPhone.stop(); } catch (_) {} inboundPhone = null; } // deregister inbound phone on logout
     currentInbound = null; pushInbound(); // reset the phone UI (back to off) for the next login

@@ -234,6 +234,64 @@ try {
     }
   }
 } catch (_) {}
+
+// ---------- Inactivity warning (full-screen) ----------
+(() => {
+  const overlay = document.getElementById('inactivity-overlay');
+  if (!overlay || !window.portal || !window.portal.onInactivityWarn) return;
+  const ring = document.getElementById('inact-ring-fg');
+  const countEl = document.getElementById('inact-count');
+  const titleEl = document.getElementById('inact-title');
+  const subEl = document.getElementById('inact-sub');
+  const footEl = document.getElementById('inact-foot');
+  const btn = document.getElementById('inact-btn');
+  const R = 52, CIRC = 2 * Math.PI * R;
+  const TOTAL = 15; // seconds to confirm
+  if (ring) { ring.style.strokeDasharray = String(CIRC); ring.style.strokeDashoffset = '0'; }
+
+  let timer = null, deadline = 0, awayMode = false, startedAt = 0;
+
+  function clear() { if (timer) { clearInterval(timer); timer = null; } }
+  function hide() { overlay.hidden = true; overlay.classList.remove('away'); clear(); awayMode = false; }
+  function enterAway() {
+    awayMode = true; clear();
+    overlay.classList.add('away');
+    if (titleEl) titleEl.textContent = 'You’ve been marked away';
+    if (subEl) subEl.textContent = 'You were away from your desk. Press the button when you’re back to return to work.';
+    if (countEl) countEl.textContent = '—';
+    if (ring) ring.style.strokeDashoffset = String(CIRC);
+    if (footEl) footEl.textContent = 'Your away time is being recorded.';
+    if (btn) btn.textContent = 'I’m back';
+  }
+  function startCountdown() {
+    awayMode = false; overlay.classList.remove('away');
+    if (titleEl) titleEl.textContent = 'Are you still there?';
+    if (subEl) subEl.textContent = 'We haven’t seen any activity for a while. Tap the button to confirm you’re at your desk.';
+    if (footEl) footEl.textContent = 'You’ll be marked away if you don’t confirm in time.';
+    if (btn) btn.textContent = 'I’m active, just no work right now';
+    deadline = Date.now() + TOTAL * 1000;
+    const tick = () => {
+      const left = Math.max(0, deadline - Date.now());
+      if (countEl) countEl.textContent = String(Math.ceil(left / 1000));
+      if (ring) ring.style.strokeDashoffset = String(CIRC * (1 - left / (TOTAL * 1000)));
+      if (left <= 0) enterAway();
+    };
+    tick();
+    clear();
+    timer = setInterval(tick, 100);
+  }
+
+  window.portal.onInactivityWarn((d) => {
+    startedAt = (d && d.startedAt) || Date.now();
+    overlay.hidden = false;
+    startCountdown();
+  });
+  window.portal.onInactivityClear(() => hide());
+  if (btn) btn.addEventListener('click', () => {
+    try { window.portal.inactivityAck(awayMode, startedAt); } catch (_) {}
+    hide();
+  });
+})();
 const whoName = document.getElementById('who-name');
 const shiftClock = document.getElementById('shift-clock');
 
@@ -661,16 +719,23 @@ function closeTab(id) {
 
 let tabNewEl = null; // the "+" button; kept as a reference so it survives re-renders
 // The app's own icon (an atom on a dark disc), used as the tab icon when a site has no
-// favicon or its favicon fails to load — nicer than a broken-image / empty dot.
-const FAV_DEFAULT_SVG =
-  '<svg class="tab-fav tab-fav-default" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">' +
+// favicon or its favicon fails to load. Rendered as an <img> with a data-URI (reliable),
+// not inline <svg> via innerHTML (which showed blank).
+const FAV_ATOM_SVG =
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="16" height="16">' +
   '<circle cx="12" cy="12" r="11.3" fill="#1b2430"/>' +
   '<g fill="none" stroke="#9fd0ff" stroke-width="1.1">' +
   '<ellipse cx="12" cy="12" rx="9" ry="3.4"/>' +
   '<ellipse cx="12" cy="12" rx="9" ry="3.4" transform="rotate(60 12 12)"/>' +
   '<ellipse cx="12" cy="12" rx="9" ry="3.4" transform="rotate(120 12 12)"/>' +
   '</g><circle cx="12" cy="12" r="1.9" fill="#d7ecff"/></svg>';
-window.__favFallback = function (img) { try { img.outerHTML = FAV_DEFAULT_SVG; } catch (_) {} };
+let FAV_DEFAULT_URI = '';
+try { FAV_DEFAULT_URI = 'data:image/svg+xml;base64,' + btoa(FAV_ATOM_SVG); } catch (_) {}
+const FAV_DEFAULT_IMG = '<img class="tab-fav tab-fav-default" src="' + FAV_DEFAULT_URI + '" />';
+// Broken favicon → swap its src to our default (clear onerror first to avoid a loop).
+window.__favFallback = function (img) {
+  try { img.onerror = null; img.classList.add('tab-fav-default'); img.src = FAV_DEFAULT_URI; } catch (_) {}
+};
 
 function renderTabs() {
   const strip = document.getElementById('tabs');
@@ -685,7 +750,7 @@ function renderTabs() {
         ? '<span class="tab-dot loading"></span>'
         : (t.favicon
           ? `<img class="tab-fav" src="${escapeHtml(t.favicon)}" onerror="window.__favFallback(this)" />`
-          : FAV_DEFAULT_SVG)}
+          : FAV_DEFAULT_IMG)}
        <span class="tab-title">${escapeHtml(title)}</span>
        <span class="tab-close" title="Close tab">×</span>`;
     el.title = title;
