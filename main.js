@@ -405,6 +405,28 @@ function isSearchHost(host) {
     : (host === d || host.endsWith('.' + d)));
 }
 
+// PAC for 'all' mode: route EVERY request by its own host at REQUEST TIME, so even the
+// very first request of a fresh navigation is already proxied — no real-IP leak while the
+// foreground-tab report catches up (which was the "first load shows my real IP, refresh
+// shows the proxy IP" bug, and the reason US sites flagged us on first contact). Search /
+// Google / Yandex infrastructure goes DIRECT (the shared proxy IP trips their CAPTCHA, and
+// these must stay consistent with the search page).
+function buildAllModePac(proxyRules) {
+  const list = JSON.stringify(cleanProxyDomains(SEARCH_HOSTS || []));
+  return (
+    'function FindProxyForURL(url, host){' +
+      'host=(host||"").toLowerCase();' +
+      'if(host.lastIndexOf("www.",0)===0)host=host.slice(4);' +
+      'if(/(^|\\.)google(\\.[a-z]{2,3}){1,2}$/.test(host))return "DIRECT";' +
+      'if(/(^|\\.)(gstatic|googleapis|googleusercontent|googlesyndication|google|recaptcha|gvt1|gvt2)\\.com$/.test(host))return "DIRECT";' +
+      'if(/(^|\\.)yandex\\.[a-z]{2,3}$/.test(host))return "DIRECT";' +
+      'var s=' + list + ';' +
+      'for(var i=0;i<s.length;i++){var d=String(s[i]).replace(/\\.$/,"");if(d&&(host===d||(host.length>d.length&&host.slice(-d.length-1)==="."+d)))return "DIRECT";}' +
+      'return "PROXY ' + proxyRules + '";' +
+    '}'
+  );
+}
+
 // Three proxy modes (admin-controlled):
 //   all        — everything goes through the proxy (original behaviour)
 //   allowlist  — ONLY the listed sites go through the proxy; everything else direct
@@ -420,6 +442,20 @@ async function applyProxy(proxy) {
   const mode = currentFeatures.proxyMode || 'all';
   const sites = cleanProxyDomains(currentFeatures.proxySites);
   const proxyRules = `${proxy.host}:${proxy.port}`;
+
+  // 'all' mode (and a list-less allow/block list, which behaves like 'all'): route every
+  // request by its own host via a STATIC PAC. This is evaluated per request by Chromium,
+  // so the first request of a navigation is already proxied — it does NOT depend on the
+  // lagging foreground-tab report, which is what leaked the real IP on first load. No
+  // reactive re-apply is needed for this mode.
+  if (mode === 'all' || ((mode === 'allowlist' || mode === 'blocklist') && !sites.length)) {
+    const pac = buildAllModePac(proxyRules);
+    await workSession.setProxy({
+      mode: 'pac_script',
+      pacScript: 'data:application/x-ns-proxy-autoconfig;base64,' + Buffer.from(pac).toString('base64'),
+    });
+    return;
+  }
 
   // When the FOREGROUND tab is a search engine, the whole session goes DIRECT —
   // in every mode (including "all"). Searching uses the real IP (no CAPTCHA); the
@@ -1972,8 +2008,11 @@ ipcMain.on('proxy:active-site', (_e, host) => {
   const h = String(host || '').toLowerCase().replace(/^www\./, '');
   if (h === activeSiteHost) return;
   activeSiteHost = h;
-  // Re-apply on every foreground change, in ALL modes — now that search engines go
-  // direct even in "all" mode, switching to/from a search page must re-evaluate.
+  // 'all' mode now routes per request via a static PAC (search direct, everything else
+  // proxied), so foreground changes need NO re-apply — and re-applying would churn the
+  // session proxy for nothing. Only the context-aware allow/block modes re-evaluate here.
+  const mode = currentFeatures.proxyMode || 'all';
+  if (mode === 'all') return;
   clearTimeout(proxyActiveTimer);
   proxyActiveTimer = setTimeout(() => {
     const proxyOn = currentFeatures.proxyEnabled !== false;
