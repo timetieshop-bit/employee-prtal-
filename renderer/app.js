@@ -216,6 +216,24 @@ const loginView = document.getElementById('login-view');
 const portalView = document.getElementById('portal-view');
 const loginForm = document.getElementById('login-form');
 const loginError = document.getElementById('login-error');
+
+// Admin "Quick out": the main process force-logged us out. Reload back to the login
+// screen (cleanest reset of all portal state) and show why on the login screen.
+try {
+  if (window.portal && window.portal.onForceLogout) {
+    window.portal.onForceLogout(() => {
+      try { sessionStorage.setItem('ep_forced_out', '1'); } catch (_) {}
+      try { location.reload(); } catch (_) {}
+    });
+  }
+  if (sessionStorage.getItem('ep_forced_out') === '1') {
+    sessionStorage.removeItem('ep_forced_out');
+    if (loginError) {
+      loginError.textContent = 'You were signed out by an administrator.';
+      loginError.hidden = false;
+    }
+  }
+} catch (_) {}
 const whoName = document.getElementById('who-name');
 const shiftClock = document.getElementById('shift-clock');
 
@@ -642,15 +660,17 @@ function closeTab(id) {
 }
 
 let tabNewEl = null; // the "+" button; kept as a reference so it survives re-renders
-// A clean globe used as the tab icon when a site has no favicon (or its favicon fails
-// to load) — nicer than a broken-image / empty dot. Inherits the tab's text colour.
-const FAV_GLOBE_SVG =
-  '<svg class="tab-fav tab-fav-default" viewBox="0 0 24 24" width="15" height="15" ' +
-  'fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" ' +
-  'stroke-linejoin="round" aria-hidden="true">' +
-  '<circle cx="12" cy="12" r="9"/><line x1="3" y1="12" x2="21" y2="12"/>' +
-  '<path d="M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18"/></svg>';
-window.__favFallback = function (img) { try { img.outerHTML = FAV_GLOBE_SVG; } catch (_) {} };
+// The app's own icon (an atom on a dark disc), used as the tab icon when a site has no
+// favicon or its favicon fails to load — nicer than a broken-image / empty dot.
+const FAV_DEFAULT_SVG =
+  '<svg class="tab-fav tab-fav-default" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">' +
+  '<circle cx="12" cy="12" r="11.3" fill="#1b2430"/>' +
+  '<g fill="none" stroke="#9fd0ff" stroke-width="1.1">' +
+  '<ellipse cx="12" cy="12" rx="9" ry="3.4"/>' +
+  '<ellipse cx="12" cy="12" rx="9" ry="3.4" transform="rotate(60 12 12)"/>' +
+  '<ellipse cx="12" cy="12" rx="9" ry="3.4" transform="rotate(120 12 12)"/>' +
+  '</g><circle cx="12" cy="12" r="1.9" fill="#d7ecff"/></svg>';
+window.__favFallback = function (img) { try { img.outerHTML = FAV_DEFAULT_SVG; } catch (_) {} };
 
 function renderTabs() {
   const strip = document.getElementById('tabs');
@@ -665,7 +685,7 @@ function renderTabs() {
         ? '<span class="tab-dot loading"></span>'
         : (t.favicon
           ? `<img class="tab-fav" src="${escapeHtml(t.favicon)}" onerror="window.__favFallback(this)" />`
-          : FAV_GLOBE_SVG)}
+          : FAV_DEFAULT_SVG)}
        <span class="tab-title">${escapeHtml(title)}</span>
        <span class="tab-close" title="Close tab">×</span>`;
     el.title = title;

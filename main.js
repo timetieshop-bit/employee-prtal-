@@ -1059,6 +1059,41 @@ function stopConfigPoll() {
   if (configPollTimer) { clearInterval(configPollTimer); configPollTimer = null; }
 }
 
+// ---- Admin "Quick out": the server can flag this agent to be force-logged-out. We poll
+// for that flag and, when set, drop straight back to the login screen. ----
+let forceLogoutTimer = null;
+function startForceLogoutPoll() {
+  stopForceLogoutPoll();
+  forceLogoutTimer = setInterval(async () => {
+    if (!currentToken) return;
+    try {
+      const res = await apiCall('force_logout.php', 'POST', { action: 'check' });
+      if (res && res.ok && res.logout) doForceLogout();
+    } catch (_) { /* transient network error; retry next tick */ }
+  }, 8000);
+}
+function stopForceLogoutPoll() {
+  if (forceLogoutTimer) { clearInterval(forceLogoutTimer); forceLogoutTimer = null; }
+}
+function doForceLogout() {
+  // Same teardown as a normal logout, then tell the renderer to show the login screen.
+  try { apiCall('logout.php', 'POST').catch(() => {}); } catch (_) {}
+  currentToken = null;
+  gateExit = false;
+  isLoggedIn = false;
+  stopAppBlocker();
+  stopConfigPoll();
+  stopSupervisePoll();
+  stopAgentMonPoll();
+  stopForceLogoutPoll();
+  setSupervising(false);
+  if (inboundPhone) { try { inboundPhone.stop(); } catch (_) {} inboundPhone = null; }
+  currentInbound = null; pushInbound();
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    try { mainWindow.webContents.send('auth:force-logout'); } catch (_) {}
+  }
+}
+
 // ---- Live screen supervision (admin watches the agent's portal) ----
 let supervising = false;
 let superviseTimer = null;
@@ -1478,6 +1513,10 @@ ipcMain.handle('auth:login', async (_event, { username, password }) => {
     startConfigPoll();                    // keep pulling changes from the server
     startSupervisePoll();                 // fast detection of supervisor viewing
     startAgentMonPoll();                  // fast detection of supervisor mic monitoring
+    startForceLogoutPoll();               // admin "Quick out" — kick this agent on demand
+    // Drop any stale force-logout flag so a kick issued while this user was offline can't
+    // immediately bounce a fresh login.
+    apiCall('force_logout.php', 'POST', { action: 'clear' }).catch(() => {});
 
     return {
       ok: true,
@@ -2010,6 +2049,7 @@ ipcMain.handle('auth:logout', async () => {
     stopConfigPoll();
     stopSupervisePoll();
     stopAgentMonPoll();
+    stopForceLogoutPoll();
     setSupervising(false);
     if (inboundPhone) { try { inboundPhone.stop(); } catch (_) {} inboundPhone = null; } // deregister inbound phone on logout
     currentInbound = null; pushInbound(); // reset the phone UI (back to off) for the next login

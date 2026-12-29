@@ -199,10 +199,9 @@ html, body {
 .tab:hover { background: rgba(255,255,255,.5); color: var(--text); }
 .tab.active { background: var(--surface); color: var(--text); box-shadow: 0 -1px 2px rgba(60,64,67,.1); }
 .tab-fav { width: 16px; height: 16px; flex: 0 0 auto; border-radius: 3px; object-fit: contain; }
-/* Default globe icon when a site has no favicon: muted, slightly dimmed so real
-   favicons still stand out, and tinted to the accent on the active tab. */
-.tab-fav-default { color: #9aa0a6; opacity: .9; border-radius: 0; }
-.tab.active .tab-fav-default { color: var(--accent); }
+/* The app's own atom icon used when a site has no favicon. It carries its own colours,
+   so just size it like a real favicon. */
+.tab-fav-default { border-radius: 3px; }
 .tab-title { min-width: 0; }
 .tab-close { flex: 0 0 auto; }
 .tab-dot { width: 8px; height: 8px; border-radius: 50%; background: #9aa0a6; flex: 0 0 auto; }

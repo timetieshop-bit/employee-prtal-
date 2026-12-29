@@ -5,6 +5,8 @@ contextBridge.exposeInMainWorld('portal', {
   login: (username, password) => ipcRenderer.invoke('auth:login', { username, password }),
   logout: () => ipcRenderer.invoke('auth:logout'),
   acceptConsent: () => ipcRenderer.invoke('auth:consent'),
+  // Admin "Quick out": main process tells the renderer it has been force-logged-out.
+  onForceLogout: (cb) => { try { ipcRenderer.on('auth:force-logout', () => { try { cb(); } catch (_) {} }); } catch (_) {} },
 
   // Monitoring
   heartbeat: () => ipcRenderer.invoke('monitor:heartbeat'),
