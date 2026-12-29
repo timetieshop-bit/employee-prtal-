@@ -16,48 +16,50 @@ try {
 } catch (_) { try { window.__EP_APP = true; window.__EMPLOYEE_PORTAL = true; } catch (__) {} }
 
 // ============================================================
-// Browser-fidelity normalization (runs DIRECTLY in the page's main world)
-// The webview runs with contextIsolation OFF, so this preload shares the page's own
-// world and applies the fidelity DIRECTLY before the page's scripts — reliable and
-// CSP-immune. This is the long-stable configuration in which bot walls (CloudFront /
-// Akamai) never flagged the browser.
-// navigator.webdriver stays native-false via --disable-blink-features=AutomationControlled
-// (main.js); userAgentData / plugins / WebGL are left native (honest beats a detected lie).
+// Browser-fidelity normalization (injected into the page's MAIN world)
+// The webview runs with contextIsolation ON (so Salesforce Lightning boots), so this
+// isolated-world preload can't touch the page's own window/navigator directly. For
+// non-Salesforce sites we inject a document-start script into the page's own world that
+// hides SharedArrayBuffer (the app enables SAB app-wide for the softphone, which exposes
+// it on non-isolated pages — an impossible combo in real Chrome and a bot signal) and
+// adds the minimal window.chrome.runtime / navigator.languages real Chrome has.
+// Salesforce/Aura hosts are SKIPPED entirely — they must keep a pristine realm.
+// navigator.webdriver stays native-false via --disable-blink-features=AutomationControlled.
+// (The real-IP leak that was the main flag cause is fixed separately, in applyProxy.)
 // ============================================================
 (() => {
   try {
-    // 1) Strip Node/CommonJS globals that Electron leaks into the main world under
-    //    contextIsolation:false — bot detectors treat process/require/Buffer as a hard
-    //    automation signal. (The preload keeps its own lexical require, so this is safe.)
-    ['module', 'exports', 'require', 'process', 'global', 'Buffer', '__dirname', '__filename'].forEach((k) => {
-      try { if (k in window) { try { delete window[k]; } catch (_) { try { window[k] = undefined; } catch (__) {} } } } catch (_) {}
-    });
-
-    // 2) Hide SharedArrayBuffer on non-isolated pages. The app enables SAB app-wide for
-    //    the softphone, which exposes it inside embedded sites even though they are NOT
-    //    cross-origin isolated — an impossible combo in real Chrome and a hard bot signal
-    //    (CloudFront / Akamai "access denied / security review"). Remove it to match real
-    //    Chrome. True delete only — never a getter returning undefined.
-    try {
-      if (!self.crossOriginIsolated && typeof SharedArrayBuffer !== 'undefined') {
-        try { delete window.SharedArrayBuffer; } catch (_) {}
-      }
-    } catch (_) {}
-
-    // 3) window.chrome: Electron omits it; add only the minimal runtime object real Chrome
-    //    exposes. (No fabricated loadTimes/csi/app — those read as non-native lies.)
-    try {
-      if (!window.chrome) window.chrome = { runtime: {} };
-      else if (!window.chrome.runtime) window.chrome.runtime = {};
-    } catch (_) {}
-
-    // 4) navigator.languages present (empty is itself a tell). On the prototype, where
-    //    real Chrome keeps it — an own-instance copy is a different tell.
-    try {
-      if (!navigator.languages || !navigator.languages.length) {
-        Object.defineProperty(Navigator.prototype, 'languages', { get: () => ['en-US', 'en'], configurable: true });
-      }
-    } catch (_) {}
+    const host = (location.hostname || '').toLowerCase();
+    if (/(^|\.)(myentergy\.com|entergy\.com|force\.com|salesforce\.com|salesforce-sites\.com|lightning\.com|forceusercontent\.com|sfdcstatic\.com|site\.com)$/i.test(host)) return;
+    const code =
+      '(function(){' +
+        'try{if(!self.crossOriginIsolated&&typeof SharedArrayBuffer!=="undefined"){delete window.SharedArrayBuffer;}}catch(e){}' +
+        'try{if(!window.chrome){window.chrome={runtime:{}};}else if(!window.chrome.runtime){window.chrome.runtime={};}}catch(e){}' +
+        'try{if(!navigator.languages||!navigator.languages.length){Object.defineProperty(Navigator.prototype,"languages",{get:function(){return ["en-US","en"];},configurable:true});}}catch(e){}' +
+      '})();';
+    // At document-start documentElement may not exist yet; inject the instant <html>
+    // appears (before the page's own scripts) and retry until it lands exactly once.
+    let done = false;
+    const inject = () => {
+      if (done) return true;
+      const parent = document.documentElement || document.head || document.body;
+      if (!parent) return false;
+      try {
+        const s = document.createElement('script');
+        s.textContent = code;
+        parent.appendChild(s);
+        s.remove();
+        done = true;
+        return true;
+      } catch (_) { return false; }
+    };
+    if (!inject()) {
+      try {
+        const obs = new MutationObserver(() => { if (inject()) obs.disconnect(); });
+        obs.observe(document, { childList: true, subtree: true });
+      } catch (_) {}
+      try { document.addEventListener('readystatechange', inject, true); } catch (_) {}
+    }
   } catch (_) {}
 })();
 

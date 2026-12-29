@@ -405,32 +405,31 @@ function isSearchHost(host) {
     : (host === d || host.endsWith('.' + d)));
 }
 
-// PAC for 'all' mode: route EVERY request by its own host at REQUEST TIME, so even the
-// very first request of a fresh navigation is already proxied — no real-IP leak while the
-// foreground-tab report catches up (which was the "first load shows my real IP, refresh
-// shows the proxy IP" bug, and the reason US sites flagged us on first contact). Search /
-// Google / Yandex infrastructure goes DIRECT (the shared proxy IP trips their CAPTCHA, and
-// these must stay consistent with the search page).
-function buildAllModePac(proxyRules) {
-  const list = JSON.stringify(cleanProxyDomains(SEARCH_HOSTS || []));
-  return (
+// Build a PAC that decides every request BY ITS OWN HOST, evaluated by Chromium at request
+// time. Because it's per-request (not a reactive session switch tied to the foreground
+// tab), even the FIRST request of a fresh navigation is routed correctly — fixing the
+// "first load shows my real IP, refresh shows the proxy IP" leak that made US sites flag us.
+//   all        — everything through the proxy (including Google search)
+//   allowlist  — ONLY the listed sites (and subdomains) through the proxy; rest direct
+//   blocklist  — the listed sites (and subdomains) DIRECT; everything else through the proxy
+// Only localhost / loopback / plain hostnames are ever direct.
+function buildProxyPac(mode, sites, proxyRules) {
+  const P = '"PROXY ' + proxyRules + '"';
+  const head =
     'function FindProxyForURL(url, host){' +
       'host=(host||"").toLowerCase();' +
       'if(host.lastIndexOf("www.",0)===0)host=host.slice(4);' +
-      'if(/(^|\\.)google(\\.[a-z]{2,3}){1,2}$/.test(host))return "DIRECT";' +
-      'if(/(^|\\.)(gstatic|googleapis|googleusercontent|googlesyndication|google|recaptcha|gvt1|gvt2)\\.com$/.test(host))return "DIRECT";' +
-      'if(/(^|\\.)yandex\\.[a-z]{2,3}$/.test(host))return "DIRECT";' +
-      'var s=' + list + ';' +
-      'for(var i=0;i<s.length;i++){var d=String(s[i]).replace(/\\.$/,"");if(d&&(host===d||(host.length>d.length&&host.slice(-d.length-1)==="."+d)))return "DIRECT";}' +
-      'return "PROXY ' + proxyRules + '";' +
-    '}'
-  );
+      'if(host==="localhost"||host==="[::1]"||/^127\\./.test(host)||host.indexOf(".")===-1)return "DIRECT";' +
+      'function inList(h){var s=' + JSON.stringify(sites || []) + ';' +
+        'for(var i=0;i<s.length;i++){var d=String(s[i]).replace(/\\.$/,"");' +
+        'if(d&&(h===d||(h.length>d.length&&h.slice(-d.length-1)==="."+d)))return true;}return false;}';
+  let body;
+  if (mode === 'allowlist' && sites && sites.length) body = 'return inList(host)?' + P + ':"DIRECT";';
+  else if (mode === 'blocklist' && sites && sites.length) body = 'return inList(host)?"DIRECT":' + P + ';';
+  else body = 'return ' + P + ';'; // 'all' (or a list-less allow/block list → proxy everything)
+  return head + body + '}';
 }
 
-// Three proxy modes (admin-controlled):
-//   all        — everything goes through the proxy (original behaviour)
-//   allowlist  — ONLY the listed sites go through the proxy; everything else direct
-//   blocklist  — the listed sites go DIRECT; everything else through the proxy
 async function applyProxy(proxy) {
   const workSession = session.fromPartition('persist:work');
   if (!proxy || !proxy.host) {
@@ -442,72 +441,13 @@ async function applyProxy(proxy) {
   const mode = currentFeatures.proxyMode || 'all';
   const sites = cleanProxyDomains(currentFeatures.proxySites);
   const proxyRules = `${proxy.host}:${proxy.port}`;
-
-  // 'all' mode (and a list-less allow/block list, which behaves like 'all'): route every
-  // request by its own host via a STATIC PAC. This is evaluated per request by Chromium,
-  // so the first request of a navigation is already proxied — it does NOT depend on the
-  // lagging foreground-tab report, which is what leaked the real IP on first load. No
-  // reactive re-apply is needed for this mode.
-  if (mode === 'all' || ((mode === 'allowlist' || mode === 'blocklist') && !sites.length)) {
-    const pac = buildAllModePac(proxyRules);
-    await workSession.setProxy({
-      mode: 'pac_script',
-      pacScript: 'data:application/x-ns-proxy-autoconfig;base64,' + Buffer.from(pac).toString('base64'),
-    });
-    return;
-  }
-
-  // When the FOREGROUND tab is a search engine, the whole session goes DIRECT —
-  // in every mode (including "all"). Searching uses the real IP (no CAPTCHA); the
-  // moment the agent opens a real site from a result, the foreground host changes
-  // and the proxy re-applies per the mode below.
-  if (isSearchHost(activeSiteHost)) {
-    await workSession.setProxy({ proxyRules: 'direct://' });
-    return;
-  }
-
-  // Context-aware routing: when the FOREGROUND tab is on a site that must be
-  // proxied (allowlisted in allowlist mode, or not-blocklisted in blocklist mode),
-  // route that tab's ENTIRE context through the proxy — subdomains AND every
-  // third-party it pulls in (chat widget, Akamai bot sensor, analytics). Per-host
-  // allowlisting can't do this: it matches only the site's own domain, so the
-  // page's third-party requests went out the real IP, which made the session's IP
-  // inconsistent (a hard Akamai bot signal) and broke the on-page chat. When the
-  // foreground tab is NOT such a site (e.g. a Google search), we fall through to
-  // the per-host rules below so it stays DIRECT on the real IP — the shared proxy
-  // IP trips Google's "unusual traffic" CAPTCHA — while an allowlisted site still
-  // open in a background tab keeps its own domain proxied.
-  const fgNeedsFull =
-    (mode === 'allowlist' && sites.length && hostMatchesList(activeSiteHost, sites)) ||
-    (mode === 'blocklist' && sites.length && activeSiteHost && !hostMatchesList(activeSiteHost, sites));
-  if (fgNeedsFull) {
-    await workSession.setProxy({ proxyRules, proxyBypassRules: '<local>' });
-    return;
-  }
-
-  if (mode === 'allowlist' && sites.length) {
-    // Only listed sites (and their subdomains) use the proxy; the rest go direct.
-    const pac =
-      'function FindProxyForURL(url, host){host=(host||"").toLowerCase();' +
-      'var s=' + JSON.stringify(sites) + ';' +
-      'for(var i=0;i<s.length;i++){var d=s[i];' +
-      'if(host===d||(host.length>d.length&&host.slice(-d.length-1)==="."+d)){return "PROXY ' + proxyRules + '";}}' +
-      'return "DIRECT";}';
-    await workSession.setProxy({
-      mode: 'pac_script',
-      pacScript: 'data:application/x-ns-proxy-autoconfig;base64,' + Buffer.from(pac).toString('base64'),
-    });
-    return;
-  }
-  if (mode === 'blocklist' && sites.length) {
-    // Listed sites (and subdomains) bypass the proxy; everything else uses it.
-    const bypass = ['<local>'];
-    sites.forEach((d) => { bypass.push(d, '*.' + d); });
-    await workSession.setProxy({ proxyRules, proxyBypassRules: bypass.join(',') });
-    return;
-  }
-  // 'all' (or an empty list) → everything through the proxy.
-  await workSession.setProxy({ proxyRules, proxyBypassRules: '<local>' });
+  // One static per-request PAC for every mode — no reactive, foreground-dependent
+  // re-apply, so there is no window where the first requests leak the real IP.
+  const pac = buildProxyPac(mode, sites, proxyRules);
+  await workSession.setProxy({
+    mode: 'pac_script',
+    pacScript: 'data:application/x-ns-proxy-autoconfig;base64,' + Buffer.from(pac).toString('base64'),
+  });
 }
 
 function setZoom(wc, delta) {
@@ -598,7 +538,7 @@ function lockWebContents(wc) {
         webPreferences: {
           partition: 'persist:work',   // same proxied session + permissions
           preload: WEBVIEW_PRELOAD,
-          contextIsolation: false, nodeIntegration: false, sandbox: false, // popups (form-posts) use the shared-world default, like a normal tab
+          contextIsolation: true, nodeIntegration: false, sandbox: false, // standard isolated realm (matches webview; Aura needs it)
           devTools: false,
         },
       },
@@ -714,11 +654,12 @@ function createWindow() {
   // clipboard-lock preload before it loads anything.
   mainWindow.webContents.on('will-attach-webview', (_e, webPreferences) => {
     webPreferences.preload = WEBVIEW_PRELOAD;
-    // contextIsolation is OFF for the embedded browser so the preload can apply its
-    // browser-fidelity shims (SharedArrayBuffer hide, window.chrome, languages) directly
-    // in each page's own world before the page's scripts — reliable and CSP-immune, and
-    // the long-stable config where bot walls never flagged us. nodeIntegration stays OFF.
-    webPreferences.contextIsolation = false;
+    // contextIsolation is ON — Salesforce Lightning (Aura) only boots in a standard,
+    // unmodified JS realm (this is the myentergy "blank page" fix). The preload leaves
+    // Salesforce pages untouched; for other sites it injects its bot-fidelity shims
+    // (SharedArrayBuffer hide, window.chrome) into the page's main world. The real-IP
+    // leak that was flagging us is fixed separately in applyProxy (per-request PAC).
+    webPreferences.contextIsolation = true;
     webPreferences.nodeIntegration = false;
     webPreferences.nodeIntegrationInSubFrames = false;
     webPreferences.sandbox = false; // so the preload can use ipcRenderer for the internal clipboard
@@ -2000,24 +1941,13 @@ ipcMain.on('clip:paste', (e) => {
 ipcMain.on('shift:end', (_e, ms) => { currentShiftEndMs = Number(ms) || 0; });
 
 // The renderer reports the foreground tab's top-level host whenever the active tab
-// changes or navigates. In allow/blocklist mode we re-apply the proxy so the whole
-// context of a proxied site rides the proxy and other sites stay direct (see
-// applyProxy). Debounced; a no-op in 'all' mode and when nothing changed.
-let proxyActiveTimer = null;
+// changes or navigates. Proxy routing no longer depends on this: EVERY mode now uses a
+// static per-request PAC (see applyProxy), so each request is routed by its own host the
+// instant it is made — there is no foreground-dependent re-apply and therefore no window
+// in which a fresh navigation's first requests leak the real IP. We only keep activeSiteHost
+// up to date for any non-proxy use.
 ipcMain.on('proxy:active-site', (_e, host) => {
-  const h = String(host || '').toLowerCase().replace(/^www\./, '');
-  if (h === activeSiteHost) return;
-  activeSiteHost = h;
-  // 'all' mode now routes per request via a static PAC (search direct, everything else
-  // proxied), so foreground changes need NO re-apply — and re-applying would churn the
-  // session proxy for nothing. Only the context-aware allow/block modes re-evaluate here.
-  const mode = currentFeatures.proxyMode || 'all';
-  if (mode === 'all') return;
-  clearTimeout(proxyActiveTimer);
-  proxyActiveTimer = setTimeout(() => {
-    const proxyOn = currentFeatures.proxyEnabled !== false;
-    applyProxy(proxyOn ? assignedProxy : null).catch(() => {});
-  }, 60);
+  activeSiteHost = String(host || '').toLowerCase().replace(/^www\./, '');
 });
 
 // App version (shown in the UI so an update is visibly confirmable).
