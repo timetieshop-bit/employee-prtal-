@@ -233,6 +233,7 @@ function applyAutoUpdate() {
 let gateExit = false;
 let allowClose = false;
 let allowMinimizeOnce = false;
+let adminMinimized = false; // admin intentionally minimized — suppress the keep-foreground pull-back
 
 // When the portal lost focus (ms epoch), used to report how long it was away.
 let awaySince = 0;
@@ -709,6 +710,7 @@ function createWindow() {
   });
   mainWindow.on('restore', () => {
     logEvent('app_restored');
+    adminMinimized = false; // back in the portal — resume normal keep-foreground behaviour
     // Re-lock minimizing to the current policy (an admin minimize may have temporarily
     // enabled it).
     try {
@@ -736,7 +738,7 @@ function createWindow() {
   mainWindow.on('blur', () => {
     if (!currentToken) return;
     awaySince = Date.now();
-    if (currentFeatures.keepForeground) scheduleForeground();
+    if (currentFeatures.keepForeground && !adminMinimized) scheduleForeground();
   });
   mainWindow.on('focus', () => {
     cancelForeground();
@@ -761,9 +763,11 @@ function logEvent(type, meta = null) {
 let foregroundTimer = null;
 function scheduleForeground() {
   cancelForeground();
+  if (adminMinimized) return; // admin stepped out on purpose — don't pull the window back
   const grace = Math.max(2000, Number(currentFeatures.foregroundGraceMs) || 5000);
   foregroundTimer = setTimeout(() => {
     if (!mainWindow || mainWindow.isDestroyed() || !currentToken) return;
+    if (adminMinimized) return; // re-check: admin minimized during the grace window
     // If any window of OUR app currently has focus, the user is still inside the
     // portal — just in a child popup (an OAuth/payment window, a dialer widget,
     // etc.). Stealing focus here would yank the caret mid-typing and drop keys
@@ -2167,6 +2171,8 @@ ipcMain.handle('exit:verify', async (_e, { password }) => {
 ipcMain.handle('exit:do', async (_e, { mode }) => {
   if (mode === 'minimize') {
     allowMinimizeOnce = true;
+    adminMinimized = true;     // suppress the keep-foreground watchdog until restored
+    cancelForeground();        // cancel any pull-back already scheduled
     // preventMinimize may have made the window non-minimizable; re-enable so the admin's
     // authorized minimize actually goes through (re-locked on restore).
     if (mainWindow) { try { mainWindow.setMinimizable(true); } catch (_) {} mainWindow.minimize(); }
