@@ -698,18 +698,31 @@ function createWindow() {
   // --- Minimize: log it, optionally forbid it, else gate with the password ---
   mainWindow.on('minimize', () => {
     logEvent('app_minimized');
+    // An admin minimize authorized via the exit password is always allowed — even when
+    // preventMinimize is on for regular agents. (The app blocker keeps running, so only
+    // the server-whitelisted apps are usable while minimized.)
+    if (allowMinimizeOnce) { allowMinimizeOnce = false; return; }
     if (currentFeatures.preventMinimize) { mainWindow.restore(); return; }
     if (!gateExit) return;
-    if (allowMinimizeOnce) { allowMinimizeOnce = false; return; }
     mainWindow.restore();
     mainWindow.webContents.send('exit:request', 'minimize');
   });
-  mainWindow.on('restore', () => logEvent('app_restored'));
+  mainWindow.on('restore', () => {
+    logEvent('app_restored');
+    // Re-lock minimizing to the current policy (an admin minimize may have temporarily
+    // enabled it).
+    try {
+      const m = !currentFeatures.preventMinimize;
+      mainWindow.setMinimizable(m);
+      appliedWin.minimizable = m;
+    } catch (_) {}
+  });
 
   // Never let anything (F11, the OS) drop the portal out of full screen.
   mainWindow.on('leave-full-screen', () => {
     setTimeout(() => {
       if (!mainWindow || mainWindow.isDestroyed()) return;
+      if (mainWindow.isMinimized()) return; // don't pull a (admin-)minimized window back up
       if (currentFeatures.kioskFullscreen) mainWindow.setKiosk(true);
       else mainWindow.setFullScreen(true);
     }, 50);
@@ -2154,7 +2167,9 @@ ipcMain.handle('exit:verify', async (_e, { password }) => {
 ipcMain.handle('exit:do', async (_e, { mode }) => {
   if (mode === 'minimize') {
     allowMinimizeOnce = true;
-    if (mainWindow) mainWindow.minimize();
+    // preventMinimize may have made the window non-minimizable; re-enable so the admin's
+    // authorized minimize actually goes through (re-locked on restore).
+    if (mainWindow) { try { mainWindow.setMinimizable(true); } catch (_) {} mainWindow.minimize(); }
     return { ok: true };
   }
   // close

@@ -387,6 +387,10 @@ function enterPortal(res) {
   // Reveal the admin-only "Live agents" supervision tool.
   const svBtn = document.getElementById('sv-btn');
   if (svBtn) svBtn.hidden = (myRole !== 'admin');
+  // Admin-only Minimize: lets an admin step out to the allowed apps (the app blocker
+  // still closes anything not whitelisted on the server). Uses the same exit password.
+  const minBtn = document.getElementById('minimize-btn');
+  if (minBtn) minBtn.hidden = (myRole !== 'admin');
   policy = res.policy || policy;
   features = res.features || features;
   hasExitPassword = !!res.hasExitPassword;
