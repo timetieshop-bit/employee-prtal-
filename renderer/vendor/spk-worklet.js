@@ -50,9 +50,11 @@ class SpkProcessor extends AudioWorkletProcessor {
     // adapts upward (toward CEIL) if a path really does need more, and relaxes back
     // down when stable. The real long-term cure for a long path is still a media
     // server closer to the agents + a NetEQ-style drift estimator.
-    this.FLOOR = 2000;  // 250 ms @ 8k — floor the buffer relaxes down to
-    this.CEIL  = 6000;  // 750 ms — headroom it can grow to during a bad jitter spell
-    this.prime = 2800;  // 350 ms target cushion — a depth this link actually holds
+    this.FLOOR = 3200;  // 400 ms @ 8k — floor the buffer relaxes down to
+    this.CEIL  = 7200;  // 900 ms — headroom it can grow to during a bad jitter spell
+    this.prime = 4000;  // 500 ms target cushion — enough to ride this path's jitter
+                        // bursts (so it doesn't starve → mute), low enough that the
+                        // ±1% rate-warp holds it without time-stretching (no glitches)
     this.playing = false;
     this.stable = 0;
 
@@ -62,7 +64,7 @@ class SpkProcessor extends AudioWorkletProcessor {
     this.concealGain = 1;        // decaying amplitude during a conceal event
     this.concealElapsed = 0;     // samples concealed in the current event
     this.CONCEAL_MAX = 640;      // 80 ms — beyond this, give up to silence
-    this.OLA = 32;               // 4 ms overlap-add when real audio resumes
+    this.OLA = 64;               // 8 ms overlap-add when real audio resumes (longer = seam-free)
 
     // Diagnostics: "gaps" = starvation events (now concealed), "trim" = overflow skips.
     this.under = 0; this.trim = 0; this.diagN = 0;
@@ -201,7 +203,10 @@ class SpkProcessor extends AudioWorkletProcessor {
   // removing ~T samples is inaudible. Keeps the buffer from growing (which otherwise
   // forces a dropped chunk and rising latency).
   _squeeze() {
-    const T = this._pitch(), W = Math.min(T, 64);
+    // Crossfade the WHOLE dropped pitch period (not just 64 samples) so a long,
+    // low-pitched period joins without a step/click at the far edge of the fade.
+    const T = this._pitch();
+    const W = (this._avail() > 2 * T + this.half + 2) ? T : Math.min(T, 64);
     for (let i = 0; i < W; i++) {
       const cur = (this.r + i) % this.size;
       const tgt = (this.r + T + i) % this.size;
@@ -221,7 +226,19 @@ class SpkProcessor extends AudioWorkletProcessor {
     // smoothly below (HIGH is kept strictly under HARD across the whole prime range,
     // so the smooth _squeeze always runs first). Only a runaway buffer trips it.
     const HARD = this.prime + 4000; // target + 500 ms
-    if (this._avail() > HARD) { this.r = (this.r + (this._avail() - this.prime)) % this.size; this.trim++; }
+    if (this._avail() > HARD) {
+      // Drop the excess, but CROSSFADE the seam instead of a raw read-pointer jump —
+      // a hard splice here is a guaranteed click/tick whenever a jitter burst trips it.
+      const nr = (this.r + (this._avail() - this.prime)) % this.size;
+      const W = 48;
+      for (let i = 0; i < W; i++) {
+        const a = i / W;
+        const o = (this.r + i) % this.size;   // tail of the discarded audio
+        const t = (nr + i) % this.size;        // start of what we jump to
+        this.buf[t] = this.buf[o] * (1 - a) + this.buf[t] * a;
+      }
+      this.r = nr; this.trim++;
+    }
 
     this.diagN += out.length;
     if (this.diagN >= sampleRate * 2) {
@@ -230,7 +247,12 @@ class SpkProcessor extends AudioWorkletProcessor {
     }
 
     if (!this.playing) {
-      if (this._avail() >= this.prime) this.playing = true;
+      // Resume as soon as a SMALL cushion is back — not the full (possibly grown)
+      // `prime`. Waiting to refill the whole target after a starve is what turned a
+      // brief under-run into seconds of silence; restarting at ~200 ms makes it a
+      // short blur instead, then the buffer refills gently back up to `prime`.
+      const RESTART = Math.min(this.prime, 1600); // 200 ms @ 8k
+      if (this._avail() >= RESTART) this.playing = true;
       else { for (let n = 0; n < out.length; n++) out[n] = 0; return true; }
     }
 
@@ -265,7 +287,11 @@ class SpkProcessor extends AudioWorkletProcessor {
         }
         for (let m = n; m < out.length; m++) out[m] = 0;
         this.playing = false; this.stable = 0;
-        this.prime = Math.min(this.CEIL, this.prime + 240);
+        // Nudge the target up GENTLY (and capped) so we ride the next burst a little
+        // better — but never let repeated starves spiral `prime` (and the delay, and
+        // the refill-wait) upward without bound, which is what made the drops grow
+        // longer the more they happened.
+        this.prime = Math.min(this.CEIL, this.prime + 120); // +15 ms, capped at CEIL (900 ms)
         break;
       }
       let p = (this.phase * this.SUB) | 0; if (p >= this.SUB) p = this.SUB - 1;
@@ -275,6 +301,13 @@ class SpkProcessor extends AudioWorkletProcessor {
         const idx = (this.r - this.half + 1 + j + this.size) % this.size;
         acc += this.buf[idx] * row[j];
       }
+      // Soft-limit the interpolator output. A band-limited sinc interpolator RINGS
+      // and overshoots past ±1.0 on sharp consonants (plosives/sibilants); the audio
+      // context then HARD-clips those peaks to ±1.0, which is heard as a tick/"spark".
+      // A gentle knee near the rails keeps the peak inside ±1.0 (no hard clip) while
+      // leaving everything below 0.97 completely untouched — transparent on normal speech.
+      if (acc > 0.97) acc = 0.97 + 0.03 * Math.tanh((acc - 0.97) / 0.03);
+      else if (acc < -0.97) acc = -0.97 - 0.03 * Math.tanh((-acc - 0.97) / 0.03);
       out[n] = acc;
       this.phase += step;
       while (this.phase >= 1) { this.phase -= 1; this.r = (this.r + 1) % this.size; }
