@@ -39,16 +39,20 @@ class SpkProcessor extends AudioWorkletProcessor {
     this.SUB = 512; this.taps = 48; this.half = this.taps / 2;
     this.tbl = _buildKernel(0.5, this.taps, this.SUB);
 
-    // Buffer depth deepened for agents on a long, jittery international path to the
-    // media server (e.g. Pakistan ↔ EU, ~147 ms with intermittent jitter bursts).
-    // A 900–1000 ms cushion rides out those bursts so the playout stops time-
-    // stretching to compensate (which is what was heard as distortion), and the
-    // buffer can swell to 1500 ms during a bad jitter spell. Trade-off: more
-    // mouth-to-ear delay — accepted here for smoothness (no packet loss on this
-    // link). The real cure is still a media server closer to the agents.
-    this.FLOOR = 7200;  // 900 ms @ 8k — floor the buffer shrinks to (was 600 ms)
-    this.CEIL  = 12000; // 1500 ms — headroom for a bad jitter spell (was 1200 ms)
-    this.prime = 8000;  // 1000 ms target cushion (was 700 ms)
+    // Buffer depth. IMPORTANT: the target MUST be a depth the link can actually
+    // sustain, otherwise the playout sits permanently below the LOW mark and fires
+    // _stretch() on almost every quantum to chase a level it can never reach — and
+    // that continuous time-stretching is itself heard as distortion (it was: a
+    // 1000 ms target on a link that equilibrates near ~450 ms meant non-stop
+    // stretching on every call, on every machine). We target a realistic ~350 ms
+    // cushion so the buffer rests quietly between LOW and HIGH and the discrete
+    // pitch-period corrections only fire for genuine jitter spikes. `prime` still
+    // adapts upward (toward CEIL) if a path really does need more, and relaxes back
+    // down when stable. The real long-term cure for a long path is still a media
+    // server closer to the agents + a NetEQ-style drift estimator.
+    this.FLOOR = 2000;  // 250 ms @ 8k — floor the buffer relaxes down to
+    this.CEIL  = 6000;  // 750 ms — headroom it can grow to during a bad jitter spell
+    this.prime = 2800;  // 350 ms target cushion — a depth this link actually holds
     this.playing = false;
     this.stable = 0;
 
@@ -214,7 +218,8 @@ class SpkProcessor extends AudioWorkletProcessor {
     if (this.sabMode && this.sabData) this._drainSab();
 
     // Last-resort overflow guard — should essentially never fire now that we compress
-    // smoothly below. Only a runaway buffer trips it.
+    // smoothly below (HIGH is kept strictly under HARD across the whole prime range,
+    // so the smooth _squeeze always runs first). Only a runaway buffer trips it.
     const HARD = this.prime + 4000; // target + 500 ms
     if (this._avail() > HARD) { this.r = (this.r + (this._avail() - this.prime)) % this.size; this.trim++; }
 
@@ -235,14 +240,18 @@ class SpkProcessor extends AudioWorkletProcessor {
     // drift the way WebRTC's NetEQ does — the actual fix for the remaining glitches.
     {
       const lvl = this._avail();
-      const LOW = (this.prime * 0.5) | 0;   // half the target → top up smoothly before it can run dry
-      const HIGH = (this.prime * 2.0) | 0;  // only trim genuinely excessive build-up; PRESERVE the cushion
+      const LOW = (this.prime * 0.5) | 0;        // half the target → top up smoothly before it can run dry
+      const HIGH = (this.prime + 2800) | 0;      // ~350 ms above target, and always < HARD (prime+4000),
+                                                 // so the smooth squeeze fires before the hard splice ever can
       if (lvl > HIGH) this._squeeze();
       else if (lvl < LOW && lvl > this.half + 8) this._stretch();
     }
 
+    // Hold the buffer near `prime` with a GENTLE continuous playback-rate nudge
+    // (±1% max) so the smooth controller does most of the work and the discrete
+    // insert/drop corrections stay rare. At rest (buffer ≈ target) err≈0 → no warp.
     const err = (this._avail() - this.prime) / this.prime;
-    const adj = Math.max(-0.005, Math.min(0.005, err * 0.04));
+    const adj = Math.max(-0.01, Math.min(0.01, err * 0.06));
     const step = this.step * (1 + adj);
 
     for (let n = 0; n < out.length; n++) {
