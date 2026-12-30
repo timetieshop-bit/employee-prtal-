@@ -1665,6 +1665,8 @@ ipcMain.handle('acd:view', async () => { try { return await apiCall('acd_agent.p
 ipcMain.handle('acd:set', async (_e, action, reason) => { try { return await apiCall('acd_agent.php', 'POST', { action, reason: reason || '' }); } catch (_) { return { ok: false }; } });
 ipcMain.handle('acd:log', async (_e, msg, level) => { try { return await apiCall('acd_agent.php', 'POST', { action: 'log', msg: String(msg || ''), level: level || 'info' }); } catch (_) { return { ok: false }; } });
 ipcMain.handle('acd:diag', async (_e, diag) => { try { return await apiCall('acd_agent.php', 'POST', { action: 'audiohealth', diag: diag || {} }); } catch (_) { return { ok: false }; } });
+// Inbound call disposition (agent wrap-up form): concern + comment (+ voice note).
+ipcMain.handle('acd:disposition', async (_e, payload) => { try { return await apiCall('acd_disposition.php', 'POST', payload || {}); } catch (_) { return { ok: false, error: 'network' }; } });
 // Per-call notepad transfer: store the sender's notes for the target agent, and let
 // the receiving agent fetch (and consume) them when their transferred call connects.
 ipcMain.handle('xfer:notePut', async (_e, { to, note }) => { try { return await apiCall('acd_agent.php', 'POST', { action: 'xfer_note_put', to_user: to, note: String(note || '') }); } catch (_) { return { ok: false }; } });

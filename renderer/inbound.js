@@ -400,13 +400,136 @@
   // Safe to call more than once; subsequent calls no-op.
   function endCallLocal(reason) {
     if (!onCall && $('inb-oncall').hidden) return;
+    const wasOnCall = !!onCall;
+    const endedCaller = onCall ? (onCall.caller || '') : '';
     if (onCall) recordRecent(onCall, (Date.now() - callStart) / 1000);
     try { window.InboundAudio && window.InboundAudio.setPcmTap(null); } catch (_) {}
     try { window.InboundAudio && window.InboundAudio.stop(); } catch (_) {}
     try { if (window.TopCaptions) window.TopCaptions.callEnded(inbCapTap); } catch (_) {}
     hideOnCall();
     log('call ended (' + (reason || '') + ')');
+    // Compulsory wrap-up: a connected call that just ended needs a disposition
+    // before this agent can take the next one.
+    if (wasOnCall) openDisposition(endedCaller);
   }
+  // ======================= Compulsory call disposition =======================
+  // When a connected inbound call ends, the agent must log the customer's concern
+  // and a comment (typed and/or a voice note) before the phone frees up. While the
+  // form is open we PAUSE the agent (so the queue can't ring them) and resume on
+  // submit. The form has no close/skip — only a valid submit dismisses it.
+  let dispOpen = false, dispPriorAvail = 'active', dispSubmitting = false;
+  let dispRec = null, dispStream = null, dispChunks = [], dispBlob = null;
+  let dispSecs = 0, dispRecTimer = null, dispEndedCaller = '';
+
+  function dispEl(id) { return document.getElementById(id); }
+  function openDisposition(caller) {
+    const ov = dispEl('disp-overlay'); if (!ov || dispOpen) return;
+    dispOpen = true; dispEndedCaller = caller || '';
+    // Hold the agent out of the queue until they finish.
+    dispPriorAvail = (typeof desiredAvail !== 'undefined' ? desiredAvail : 'active');
+    try { setAvail('pause'); } catch (_) {}
+    // Reset state.
+    dispBlob = null; dispChunks = []; dispSecs = 0;
+    dispEl('disp-concern').value = '';
+    dispEl('disp-comment').value = '';
+    dispSetMode('write');
+    const au = dispEl('disp-rec-audio'); if (au) { au.hidden = true; au.removeAttribute('src'); }
+    dispEl('disp-rec-clear').hidden = true;
+    dispEl('disp-rec-time').textContent = '0:00';
+    dispEl('disp-rec-hint').textContent = 'Tap record and speak your comment.';
+    dispRecSetUI(false);
+    dispErr('');
+    const sub = dispEl('disp-sub'); if (sub) sub.textContent = caller ? ('Caller ' + caller + ' · fill both fields to continue') : 'Fill both fields to take your next call';
+    ov.hidden = false;
+    dispValidate();
+    setTimeout(() => { try { dispEl('disp-concern').focus(); } catch (_) {} }, 60);
+  }
+  function closeDisposition() {
+    const ov = dispEl('disp-overlay'); if (ov) ov.hidden = true;
+    dispStopRec();
+    try { if (dispStream) dispStream.getTracks().forEach((t) => t.stop()); } catch (_) {} dispStream = null;
+    dispOpen = false;
+    // Restore the agent to where they were before the call ended.
+    try { setAvail(dispPriorAvail === 'pause' ? 'pause' : 'active'); } catch (_) {}
+  }
+  function dispErr(msg) { const e = dispEl('disp-err'); if (!e) return; e.textContent = msg || ''; e.hidden = !msg; }
+  function dispSetMode(mode) {
+    document.querySelectorAll('.disp-seg-btn').forEach((b) => b.classList.toggle('active', b.dataset.mode === mode));
+    dispEl('disp-write').hidden = mode !== 'write';
+    dispEl('disp-voice').hidden = mode !== 'voice';
+  }
+  function dispValidate() {
+    const concern = dispEl('disp-concern').value.trim();
+    const comment = dispEl('disp-comment').value.trim();
+    const ok = !!concern && (!!comment || !!dispBlob);
+    dispEl('disp-submit').disabled = !ok || dispSubmitting;
+  }
+  function dispFmt(s) { return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); }
+  function dispRecSetUI(recording) {
+    const b = dispEl('disp-rec-btn'); if (!b) return;
+    b.classList.toggle('recording', recording);
+    dispEl('disp-rec-label').textContent = recording ? 'Stop' : (dispBlob ? 'Re-record' : 'Record');
+  }
+  async function dispStartRec() {
+    if (!navigator.mediaDevices || !window.MediaRecorder) { dispEl('disp-rec-hint').textContent = 'Recording not supported here — type your comment.'; return; }
+    try { dispStream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
+    catch (_) { dispEl('disp-rec-hint').textContent = 'Microphone unavailable — type your comment instead.'; return; }
+    dispChunks = []; dispBlob = null;
+    let mime = '';
+    try { if (window.MediaRecorder.isTypeSupported('audio/webm;codecs=opus')) mime = 'audio/webm;codecs=opus'; else if (window.MediaRecorder.isTypeSupported('audio/webm')) mime = 'audio/webm'; } catch (_) {}
+    try { dispRec = mime ? new MediaRecorder(dispStream, { mimeType: mime }) : new MediaRecorder(dispStream); }
+    catch (_) { try { dispRec = new MediaRecorder(dispStream); } catch (e) { dispEl('disp-rec-hint').textContent = 'Could not start recording.'; return; } }
+    dispRec.ondataavailable = (e) => { if (e.data && e.data.size) dispChunks.push(e.data); };
+    dispRec.onstop = () => {
+      dispBlob = new Blob(dispChunks, { type: (dispRec && dispRec.mimeType) || 'audio/webm' });
+      try { if (dispStream) dispStream.getTracks().forEach((t) => t.stop()); } catch (_) {} dispStream = null;
+      const au = dispEl('disp-rec-audio');
+      try { au.src = URL.createObjectURL(dispBlob); au.hidden = false; } catch (_) {}
+      dispEl('disp-rec-clear').hidden = false;
+      dispEl('disp-rec-hint').textContent = 'Recorded ' + dispFmt(dispSecs) + '. Tap Re-record to replace.';
+      dispRecSetUI(false); dispValidate();
+    };
+    try { dispRec.start(); } catch (_) { dispEl('disp-rec-hint').textContent = 'Could not start recording.'; return; }
+    dispSecs = 0; dispEl('disp-rec-time').textContent = '0:00';
+    dispEl('disp-rec-hint').textContent = 'Recording… tap Stop when done.';
+    dispRecTimer = setInterval(() => { dispSecs++; dispEl('disp-rec-time').textContent = dispFmt(dispSecs); if (dispSecs >= 180) dispStopRec(); }, 1000);
+    dispRecSetUI(true);
+  }
+  function dispStopRec() {
+    if (dispRecTimer) { clearInterval(dispRecTimer); dispRecTimer = null; }
+    try { if (dispRec && dispRec.state !== 'inactive') dispRec.stop(); } catch (_) {}
+    dispRecSetUI(false);
+  }
+  function blobToDataUrl(blob) { return new Promise((res) => { const r = new FileReader(); r.onloadend = () => res(r.result || ''); r.onerror = () => res(''); r.readAsDataURL(blob); }); }
+  async function dispSubmit() {
+    if (dispSubmitting) return;
+    const concern = dispEl('disp-concern').value.trim();
+    const comment = dispEl('disp-comment').value.trim();
+    if (!concern) { dispErr('Please enter the customer concern.'); return; }
+    if (!comment && !dispBlob) { dispErr('Please type a comment or record a voice note.'); return; }
+    if (dispRec && dispRec.state === 'recording') { dispErr('Stop the recording first.'); return; }
+    dispSubmitting = true; dispErr(''); dispEl('disp-submit').disabled = true; dispEl('disp-submit').textContent = 'Saving…';
+    let voice = '', voiceMime = '';
+    if (dispBlob) { voice = await blobToDataUrl(dispBlob); voiceMime = dispBlob.type || 'audio/webm'; }
+    let res = null;
+    try { res = await P.acdDisposition({ concern, comment_text: comment, caller: dispEndedCaller, voice, voice_mime: voiceMime, voice_secs: dispSecs }); } catch (_) { res = { ok: false }; }
+    dispSubmitting = false; dispEl('disp-submit').textContent = 'Submit & continue';
+    if (res && res.ok) { log('disposition saved'); closeDisposition(); }
+    else { dispErr('Could not save — check your connection and try again.'); dispValidate(); }
+  }
+  // Wiring (bound once).
+  (function wireDisposition() {
+    document.querySelectorAll('.disp-seg-btn').forEach((b) => b.addEventListener('click', () => dispSetMode(b.dataset.mode)));
+    const c = dispEl('disp-concern'); if (c) c.addEventListener('input', dispValidate);
+    const m = dispEl('disp-comment'); if (m) m.addEventListener('input', dispValidate);
+    const rb = dispEl('disp-rec-btn'); if (rb) rb.addEventListener('click', () => { if (dispRec && dispRec.state === 'recording') dispStopRec(); else dispStartRec(); });
+    const rc = dispEl('disp-rec-clear'); if (rc) rc.addEventListener('click', () => {
+      dispBlob = null; const au = dispEl('disp-rec-audio'); if (au) { au.hidden = true; au.removeAttribute('src'); }
+      rc.hidden = true; dispEl('disp-rec-time').textContent = '0:00'; dispEl('disp-rec-hint').textContent = 'Tap record and speak your comment.'; dispRecSetUI(false); dispValidate();
+    });
+    const sb = dispEl('disp-submit'); if (sb) sb.addEventListener('click', dispSubmit);
+  })();
+
   function startCallTimer() {
     stopCallTimer();
     callTimer = setInterval(() => {

@@ -1042,6 +1042,50 @@
     </div>
   </div>
 
+  <!-- Inbound call disposition (compulsory wrap-up form; shown when a queue call ends) -->
+  <div id="disp-overlay" class="disp-overlay" hidden>
+    <div class="disp-card">
+      <div class="disp-head">
+        <div class="disp-head-ic">📋</div>
+        <div class="disp-head-tx">
+          <div class="disp-title">Call wrap-up</div>
+          <div class="disp-sub" id="disp-sub">Fill both fields to take your next call</div>
+        </div>
+      </div>
+      <div class="disp-body">
+        <div class="disp-field">
+          <div class="disp-label"><span class="disp-li c1">⚠️</span> Customer concern <span class="disp-req">required</span></div>
+          <textarea id="disp-concern" class="disp-input" rows="3" placeholder="What did the customer call about — their main concern?" autocomplete="off"></textarea>
+        </div>
+        <div class="disp-field">
+          <div class="disp-label"><span class="disp-li c2">💬</span> Comments <span class="disp-req">required</span></div>
+          <div class="disp-seg">
+            <button type="button" class="disp-seg-btn active" data-mode="write">✍️ Write</button>
+            <button type="button" class="disp-seg-btn" data-mode="voice">🎙️ Voice note</button>
+          </div>
+          <div id="disp-write" class="disp-mode">
+            <textarea id="disp-comment" class="disp-input" rows="3" placeholder="Type your comment… you can also record a voice note." autocomplete="off"></textarea>
+          </div>
+          <div id="disp-voice" class="disp-mode" hidden>
+            <div class="disp-rec">
+              <button type="button" id="disp-rec-btn" class="disp-rec-btn"><span class="disp-rec- dot"></span><span id="disp-rec-label">Record</span></button>
+              <div class="disp-rec-info">
+                <div id="disp-rec-time" class="disp-rec-time">0:00</div>
+                <div id="disp-rec-hint" class="disp-rec-hint">Tap record and speak your comment.</div>
+              </div>
+              <button type="button" id="disp-rec-clear" class="disp-rec-clear" hidden title="Discard & re-record">↺</button>
+            </div>
+            <audio id="disp-rec-audio" class="disp-rec-audio" controls hidden></audio>
+          </div>
+        </div>
+      </div>
+      <div class="disp-foot">
+        <div id="disp-err" class="disp-err" hidden></div>
+        <button type="button" id="disp-submit" class="disp-submit" disabled>Submit &amp; continue</button>
+      </div>
+    </div>
+  </div>
+
   <audio id="sip-remote" autoplay></audio>
   <audio id="sip-remote-ad" autoplay></audio>
   <audio id="sip-remote-ob" autoplay></audio>

@@ -68,6 +68,7 @@ contextBridge.exposeInMainWorld('portal', {
   acdSet: (action, reason) => ipcRenderer.invoke('acd:set', action, reason),
   acdLog: (msg, level) => ipcRenderer.invoke('acd:log', msg, level),
   acdDiag: (diag) => ipcRenderer.invoke('acd:diag', diag),
+  acdDisposition: (payload) => ipcRenderer.invoke('acd:disposition', payload),
 
   // Global noise-cancel: push the current gate setting to the main process, which
   // broadcasts it to the embedded-browser pages so their mic (getUserMedia) is gated too.
