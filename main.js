@@ -114,6 +114,13 @@ function pushPhone2() {
   }
 }
 
+let currentPhone3 = null; // third phone (second SignalWire trunk, WSS, no dialer), or null
+function pushPhone3() {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    try { mainWindow.webContents.send('phone3:config', currentPhone3); } catch (_) {}
+  }
+}
+
 let currentInbound = null; // third phone — inbound ACD queue config, or null
 function pushInbound() {
   if (mainWindow && !mainWindow.isDestroyed()) {
@@ -1059,7 +1066,11 @@ function startConfigPoll() {
       const before2 = JSON.stringify(currentPhone2);
       currentPhone2 = res.phone2 || null;
       if (JSON.stringify(currentPhone2) !== before2) pushPhone2();
-      // Third phone — inbound ACD — can also be toggled live from the admin panel.
+      // Third phone (second SignalWire trunk) can also be toggled live.
+      const before3 = JSON.stringify(currentPhone3);
+      currentPhone3 = res.phone3 || null;
+      if (JSON.stringify(currentPhone3) !== before3) pushPhone3();
+      // Inbound ACD — can also be toggled live from the admin panel.
       const beforeIn = JSON.stringify(currentInbound);
       currentInbound = res.inbound || null;
       if (JSON.stringify(currentInbound) !== beforeIn) pushInbound();
@@ -1599,7 +1610,9 @@ ipcMain.handle('auth:login', async (_event, { username, password }) => {
     pushPhone();                          // hand it to the renderer right away
     currentPhone2 = data.phone2 || null;  // second phone (UDP/eyeBeam) config
     pushPhone2();
-    currentInbound = data.inbound || null; // third phone — inbound ACD queue
+    currentPhone3 = data.phone3 || null;  // third phone (second SignalWire trunk)
+    pushPhone3();
+    currentInbound = data.inbound || null; // inbound ACD queue
     pushInbound();
     currentSheets = Array.isArray(data.sheets) ? data.sheets : []; // names only
     pushSheets();
@@ -1632,6 +1645,7 @@ ipcMain.handle('auth:login', async (_event, { username, password }) => {
       features: currentFeatures,
       phone: currentPhone,
       phone2: currentPhone2,
+      phone3: currentPhone3,
       sheets: currentSheets,
     };
   } catch (err) {
@@ -1643,6 +1657,7 @@ ipcMain.handle('auth:login', async (_event, { username, password }) => {
 // Renderer asks for the current SIP config (on load / after reconnect).
 ipcMain.on('phone:get', (e) => { e.returnValue = currentPhone; });
 ipcMain.on('phone2:get', (e) => { e.returnValue = currentPhone2; });
+ipcMain.on('phone3:get', (e) => { e.returnValue = currentPhone3; });
 ipcMain.on('inbound:get', (e) => { e.returnValue = currentInbound; });
 // Inbound ACD agent API (presence / queue view / logs), proxied so the renderer
 // needs no server URL or token of its own.

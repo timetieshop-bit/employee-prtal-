@@ -58,6 +58,8 @@ contextBridge.exposeInMainWorld('portal', {
   // Second phone config (UDP/eyeBeam trunk; null if Phone 2 is off for this user).
   phone2Config: () => { try { return ipcRenderer.sendSync('phone2:get'); } catch (_) { return null; } },
   onPhone2Config: (cb) => ipcRenderer.on('phone2:config', (_e, cfg) => cb(cfg)),
+  phone3Config: () => { try { return ipcRenderer.sendSync('phone3:get'); } catch (_) { return null; } },
+  onPhone3Config: (cb) => ipcRenderer.on('phone3:config', (_e, cfg) => cb(cfg)),
 
   // Third phone — inbound ACD queue. Config + presence/queue polling API.
   inboundConfig: () => { try { return ipcRenderer.sendSync('inbound:get'); } catch (_) { return null; } },
