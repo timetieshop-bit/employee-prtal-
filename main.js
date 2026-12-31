@@ -1370,6 +1370,24 @@ app.whenReady().then(async () => {
   session.defaultSession.setPermissionRequestHandler((_wc, perm, cb) => cb(DEF_ALLOW.has(perm)));
   session.defaultSession.setPermissionCheckHandler((_wc, perm) => DEF_ALLOW.has(perm));
 
+  // Restrict WebRTC ICE gathering (the phones' JsSIP calls) to the default-route
+  // interface only. By default Chromium enumerates EVERY network interface and
+  // fires STUN on each; on machines with dead/virtual adapters (Hyper-V / WSL2
+  // "vEthernet", VPN/VirtualBox TAP) or a routeless IPv6 interface — common on
+  // Windows 11 — those probes get no reply and ICE gathering blocks on the
+  // gathering timeout (~30s) BEFORE the INVITE is sent, so an outbound call sits
+  // in "Calling…" for 30s before it reaches "Ringing". Single-NIC machines
+  // (most Win10 laptops) never hit this. 'default_public_and_private_interfaces'
+  // gathers host + srflx on the default route only — the exact candidate set a
+  // single-NIC machine already produces, so connectivity is unchanged; it just
+  // stops the dead-interface probing.
+  //
+  // NOTE: this is the SESSION-level policy on the PHONES' session (defaultSession),
+  // NOT the global `force-webrtc-ip-handling-policy` switch warned about above, and
+  // NOT the embedded browser's workSession (which keeps 'disable_non_proxied_udp').
+  // The stealth-fingerprint / CreepJS concern lives in workSession and is untouched.
+  try { session.defaultSession.setWebRTCIPHandlingPolicy('default_public_and_private_interfaces'); } catch (_) {}
+
   // Loopback audio capture for in-app browser live captions. The portal
   // renderer calls getDisplayMedia({video,audio}); we hand back a screen source
   // plus the system's loopback audio. The renderer immediately drops the video
